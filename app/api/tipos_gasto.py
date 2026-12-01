@@ -28,12 +28,13 @@ gasto.
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import EmpresaActiva, UsuarioActual
+from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.models.inventario import ProductoModel
 from app.models.ticket import TicketModel
 from app.models.tipo_gasto import TipoGastoModel
@@ -107,10 +108,16 @@ def _Producto():  # noqa: N802 - es un alias, no una clase
 
 @router.get("", response_model=list[TipoGastoResponse])
 async def listar_tipos_gasto(
+    response: Response,
     usuario: UsuarioActual,
     empresa: EmpresaActiva,
     db: AsyncSession = Depends(get_db),
     incluir_inactivos: bool = Query(False, description="Trae tambien las dadas de baja"),
+    q: str | None = Query(None, description="Busca por clave o nombre en la BD"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    ordenar_por: str | None = Query(None, description="clave, nombre o activo"),
+    direccion: str = Query("asc", pattern="^(asc|desc)$"),
 ) -> list[TipoGastoResponse]:
     """Las cuentas de la empresa activa.
 
@@ -119,9 +126,28 @@ async def listar_tipos_gasto(
     rechaza ademas cualquier `company_id` declarado que no concuerde. Aceptarlo
     aqui seria escribir en la cuenta de otra.
     """
-    tipos = await svc.listar(
-        db, empresa, incluir_inactivos=incluir_inactivos
+    # El total se cuenta ANTES de paginar y con los mismos filtros. El servicio
+    # comparte la clausula WHERE entre las dos consultas para que no haya dos
+    # sitios que haya que acordarse de actualizar.
+    total = await svc.contar(
+        db, empresa, incluir_inactivos=incluir_inactivos, buscar=q
     )
+    response.headers["X-Total-Count"] = str(total)
+    try:
+        tipos = await svc.listar(
+            db,
+            empresa,
+            incluir_inactivos=incluir_inactivos,
+            buscar=q,
+            skip=skip,
+            limit=limit,
+            ordenar_por=ordenar_por,
+            direccion=direccion,
+        )
+    except OrdenInvalido as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     return [await _a_response(db, t) for t in tipos]
 
 

@@ -330,3 +330,134 @@ class TestLaClasificacionPorLote:
             json={"ticket_ids": [str(ticket.id)], "tipo_gasto_id": None},
         )
         assert respuesta.status_code == 403
+
+
+class TestLaCuentaEnElAltaYLaCorreccion:
+    """El ID viaja en el formulario; el texto de la cuenta lo escribe el servidor."""
+
+    async def test_alta_resuelve_el_id_y_ignora_el_texto_del_cliente(
+        self, cliente_con_admin, db_session, test_company
+    ):
+        await cliente_con_admin.post(f"{BASE}/sembrar")
+        cuenta = (
+            await db_session.execute(
+                select(TipoGastoModel).where(TipoGastoModel.clave == "ALIMENTACION")
+            )
+        ).scalar_one()
+
+        respuesta = await cliente_con_admin.post(
+            "/api/v1/tickets/",
+            json={
+                "company_id": str(test_company.id),
+                "provider_name": "TIENDA DE PRUEBA",
+                "total_amount": "123.45",
+                "expense_date": "2026-01-15",
+                # Un cliente viejo manda texto; NO puede contradecir la fila.
+                "category": "TEXTO INVENTADO",
+                "tipo_gasto_id": str(cuenta.id),
+            },
+        )
+        assert respuesta.status_code == 201, respuesta.text
+        datos = respuesta.json()
+        assert datos["tipo_gasto_id"] == str(cuenta.id)
+        assert datos["category"] == cuenta.clave
+
+        ticket = (
+            await db_session.execute(
+                select(TicketModel).where(TicketModel.id == uuid.UUID(datos["id"]))
+            )
+        ).scalar_one()
+        assert ticket.tipo_gasto_id == cuenta.id
+        assert ticket.category == cuenta.clave
+
+    async def test_patch_cambia_la_cuenta_y_null_desclasifica(
+        self, cliente_con_admin, db_session, test_company
+    ):
+        await cliente_con_admin.post(f"{BASE}/sembrar")
+        cuenta = (
+            await db_session.execute(
+                select(TipoGastoModel).where(TipoGastoModel.clave == "ALIMENTACION")
+            )
+        ).scalar_one()
+        ticket = await _ticket(db_session, test_company.id)
+
+        respuesta = await cliente_con_admin.patch(
+            f"/api/v1/tickets/{ticket.id}", json={"tipo_gasto_id": str(cuenta.id)}
+        )
+        assert respuesta.status_code == 200, respuesta.text
+        await db_session.refresh(ticket)
+        assert ticket.tipo_gasto_id == cuenta.id
+        assert ticket.category == cuenta.clave
+
+        respuesta = await cliente_con_admin.patch(
+            f"/api/v1/tickets/{ticket.id}", json={"tipo_gasto_id": None}
+        )
+        assert respuesta.status_code == 200, respuesta.text
+        await db_session.refresh(ticket)
+        assert ticket.tipo_gasto_id is None
+        assert ticket.category is None
+
+    async def test_una_cuenta_ajena_no_se_puede_escribir_en_el_ticket(
+        self, cliente_con_admin, db_session, test_company
+    ):
+        ajena = CompanyModel(name="Otra", tax_id=f"OTRA{uuid.uuid4().hex[:9].upper()}")
+        db_session.add(ajena)
+        await db_session.commit()
+        await db_session.refresh(ajena)
+        db_session.add(
+            TipoGastoModel(
+                id=uuid.uuid4(), company_id=ajena.id, clave="AJENA",
+                nombre="Cuenta ajena", activo=True,
+            )
+        )
+        ticket = await _ticket(db_session, test_company.id)
+        cuenta_ajena = (
+            await db_session.execute(
+                select(TipoGastoModel).where(TipoGastoModel.clave == "AJENA")
+            )
+        ).scalar_one()
+
+        respuesta = await cliente_con_admin.patch(
+            f"/api/v1/tickets/{ticket.id}",
+            json={"tipo_gasto_id": str(cuenta_ajena.id)},
+        )
+        assert respuesta.status_code == 422
+        await db_session.refresh(ticket)
+        assert ticket.tipo_gasto_id is None
+
+
+class TestElCatalogoSeBuscaYSeOrdenaEnElServidor:
+    async def test_buscar_y_ordenar_no_traen_el_catalogo_entero(
+        self, cliente_con_admin, db_session, test_company
+    ):
+        for i, (clave, nombre) in enumerate([
+            ("ZETA", "Zapatería"), ("ALFA", "Alimentos"), ("BETA", "Bebidas"),
+        ]):
+            respuesta = await cliente_con_admin.post(
+                BASE,
+                json={"clave": clave, "nombre": nombre, "variable": i == 0},
+            )
+            assert respuesta.status_code == 201, respuesta.text
+
+        buscando = await cliente_con_admin.get(f"{BASE}?q=alimentos&limit=10")
+        assert buscando.status_code == 200
+        assert [f["clave"] for f in buscando.json()] == ["ALFA"]
+        assert buscando.headers["X-Total-Count"] == "1"
+
+        ordenado = await cliente_con_admin.get(
+            f"{BASE}?ordenar_por=clave&direccion=asc&skip=0&limit=2"
+        )
+        assert ordenado.status_code == 200
+        assert [f["clave"] for f in ordenado.json()] == ["ALFA", "BETA"]
+        assert ordenado.headers["X-Total-Count"] == "3"
+
+        segunda = await cliente_con_admin.get(
+            f"{BASE}?ordenar_por=clave&direccion=asc&skip=2&limit=2"
+        )
+        assert [f["clave"] for f in segunda.json()] == ["ZETA"]
+
+    async def test_una_columna_no_permitida_no_llega_al_sql(
+        self, cliente_con_admin
+    ):
+        respuesta = await cliente_con_admin.get(f"{BASE}?ordenar_por=company_id")
+        assert respuesta.status_code == 422

@@ -1,12 +1,13 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { ticketsApi, type Ticket, type TicketCreate, type TicketExtractionResult, type Company } from '../services/api';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import { useNavegacion } from '../contextos/NavegacionContexto';
 import { cajaChicaApi, type CajaChica } from '../services/cajaChica';
-import type { Categoria } from '../types/dashboard';
-import { 
-  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload, CameraCapture 
+import { tiposGastoApi, type TipoGasto } from '../services/tiposGasto';
+import {
+  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload, CameraCapture,
+  Paginacion, POR_PAGINA, alternarOrden, type OrdenTabla,
 } from '../components/ui';
 import {
   validateTicketForm, hasErrors, normalizeTicketForm,
@@ -41,7 +42,16 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   const selectedCompany = empresaActiva?.company_id ?? '';
   const [cajasAbiertas, setCajasAbiertas] = useState<CajaChica[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  // El total lo cuenta el servidor con los MISMOS filtros del `select`. Contar
+  // las filas que vinieron en la pagina daria siempre "1 de 1" aunque hubiera
+  // 200 tickets, y no habria forma de llegar al resto.
+  const [totalTickets, setTotalTickets] = useState(0);
+  const [pagina, setPagina] = useState(0);
+  // Las cuentas vienen del catalogo de la BD, buscadas en el servidor. Un
+  // `select` con 500 opciones traia el catalogo entero en cada carga de tickets.
+  const [categorias, setCategorias] = useState<TipoGasto[]>([]);
+  const [buscaCategoria, setBuscaCategoria] = useState('');
+  const [orden, setOrden] = useState<OrdenTabla | undefined>({ campo: 'expense_date', direccion: 'desc' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filtro, setFiltro] = useState<Filtro>(filtroInicial ?? 'todos');
@@ -53,10 +63,16 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     if (filtroInicial) setFiltro(filtroInicial);
   }, [filtroInicial]);
 
+  // Cambiar la columna ordena en el servidor y vuelve a la primera pagina.
+  const cambiarOrden = (campo: string) => {
+    setOrden(alternarOrden(orden, campo));
+    setPagina(0);
+  };
+
   // Seleccion multiple para clasificar en lote.
   const [seleccionados, setSeleccionados] = useState<Set<string>>(new Set());
   const [clasificando, setClasificando] = useState(false);
-  const [categoriaLote, setCategoriaLote] = useState('');
+  const [categoriaLote, setCategoriaLote] = useState('');  // ID del catálogo; '' desclasifica
 
   const [showModal, setShowModal] = useState(false);
   const [editingTicket, setEditingTicket] = useState<Ticket | null>(null);
@@ -96,26 +112,40 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   // La carga depende de la empresa y del filtro, y solo de esos dos. Sin
   // `useCallback`, anadir `loadData` a las dependencias (lo que pide eslint)
   // haria que cada cambio del formulario volviera a pedir los 500 tickets.
+  // La clave de consulta junta empresa y filtro. Cuando cambia, la pagina vuelve
+  // a cero ANTES de pedir: si se pidiera la pagina 4 con el filtro nuevo y luego
+  // se corrigiera a la 0, la tabla mostraria por un instante datos de una
+  // consulta que ya no es la que el usuario eligio.
+  const claveConsulta = `${selectedCompany}|${filtro}`;
+  const claveAplicada = useRef(claveConsulta);
+
   const loadData = useCallback(async () => {
+    const cambioDeConsulta = claveAplicada.current !== claveConsulta;
+    const paginaEfectiva = cambioDeConsulta ? 0 : pagina;
+    if (cambioDeConsulta) {
+      claveAplicada.current = claveConsulta;
+      setPagina(0);
+    }
     try {
       setLoading(true);
-      // El filtro se pide al servidor y no se filtra en el navegador. Filtrar en
-      // el cliente significaria traer los 500 tickets para descartar 400, y con
-      // el limite del endpoint (100 por pagina) la cuenta seria falsa: "no hay
-      // sin clasificar" cuando en realidad no salio en la primera pagina.
-      const [ticketsData, categoriasData, cajas] = await Promise.all([
+      // El filtro se pide al servidor y no se filtra en el navegador. Traer 500
+      // para descartar 400 era ademas una mentira: con un limite bajo, "no hay
+      // sin clasificar" podia significar solo "no habia en la primera pagina".
+      // Ahora el servidor cuenta con los mismos filtros y aqui se piden solo 10.
+      const [ticketsPagina, cajas] = await Promise.all([
         selectedCompany
           ? ticketsApi.list(selectedCompany, {
               sinCategoria: filtro === 'sinClasificar',
               conCategoria: filtro === 'clasificados',
-              limit: 500,
+              skip: paginaEfectiva * POR_PAGINA,
+              limit: POR_PAGINA,
+              orden,
             })
-          : Promise.resolve([] as Ticket[]),
-        ticketsApi.categorias(),
+          : Promise.resolve({ items: [] as Ticket[], total: 0 }),
         selectedCompany ? cajaChicaApi.list() : Promise.resolve([]),
       ]);
-      setTickets(ticketsData);
-      setCategorias(categoriasData);
+      setTickets(ticketsPagina.items);
+      setTotalTickets(ticketsPagina.total);
       setCajasAbiertas(cajas.filter((caja) => caja.estado !== 'cerrada'));
       setError(null);
     } catch (e) {
@@ -123,11 +153,25 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     } finally {
       setLoading(false);
     }
-  }, [selectedCompany, filtro]);
+  }, [selectedCompany, filtro, pagina, claveConsulta, orden]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // El desplegable busca en el servidor, con el mismo limite de 10. Buscar en
+  // el navegador exigiria haber traido antes todas las cuentas.
+  useEffect(() => {
+    let vivo = true;
+    if (!selectedCompany) {
+      setCategorias([]);
+      return;
+    }
+    tiposGastoApi.list(false, { skip: 0, limit: POR_PAGINA }, { buscar: buscaCategoria })
+      .then((r) => { if (vivo) setCategorias(r.items); })
+      .catch(() => { if (vivo) setCategorias([]); });
+    return () => { vivo = false; };
+  }, [selectedCompany, buscaCategoria]);
 
   // Al cambiar de filtro o de empresa, la seleccion se vacia. Sin esto, se
   // seleccionan cinco tickets en "sin clasificar", se cambia a "clasificados" y
@@ -165,12 +209,12 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     // Cadena vacia = desclasificar. Se permite a proposito: corregir una
     // clasificacion equivocada tiene que ser tan facil como poner la correcta,
     // y si no hay salida, la gente deja de clasificar por miedo a equivocarse.
-    const destino = categoriaLote.trim() === '' ? null : categoriaLote.trim();
+    const destino = categoriaLote === '' ? null : categoriaLote;
 
     try {
       setClasificando(true);
       setError(null);
-      const r = await ticketsApi.clasificarLote(ids, destino);
+      const r = await tiposGastoApi.asignarLote(ids, destino);
       // Si el servidor toco menos de los pedidos, se dice. Puede pasar sin que
       // haya un fallo: alguien borro un ticket entre que se abrio la pantalla
       // y se envio el PATCH. Decir "clasificados 200" cuando fueron 198 deja a
@@ -243,7 +287,8 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: '0', 
       expense_date: new Date().toISOString().split('T')[0],
       category: '',
-      raw_text: '' 
+      tipo_gasto_id: null,
+      raw_text: ''
     });
     setEditingTicket(null);
     setFormErrors({});
@@ -267,6 +312,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: ticket.tax_amount,
       expense_date: ticket.expense_date,
       category: ticket.category || '',
+      tipo_gasto_id: ticket.tipo_gasto_id ?? null,
       raw_text: ticket.raw_text || '',
     });
     setEditingTicket(ticket);
@@ -335,6 +381,19 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     return warnings;
   };
 
+  /** Traduce la etiqueta que leyó el modelo a una fila del catálogo.
+   *
+   *  Si no hay coincidencia exacta se guarda el texto y el ID queda nulo: inventar
+   *  una cuenta parecida haría que el cierre contara el gasto donde no debe.
+   */
+  const idDeCategoria = (nombre?: string | null): string | null => {
+    const buscado = (nombre ?? '').trim().toLowerCase();
+    if (!buscado) return null;
+    return categorias.find(
+      (c) => c.nombre.trim().toLowerCase() === buscado || c.clave.trim().toLowerCase() === buscado,
+    )?.id ?? null;
+  };
+
   const abrirFormularioConExtraccion = () => {
     if (!extractionResult) return;
     setFormErrors({});
@@ -346,6 +405,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: extractionResult.tax_amount,
       expense_date: extractionResult.expense_date,
       category: extractionResult.category || '',
+      tipo_gasto_id: idDeCategoria(extractionResult.category),
       raw_text: extractionResult.raw_text,
     });
     setShowExtractModal(false);
@@ -444,7 +504,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
         />
       ),
     },
-    { key: 'provider_name', header: 'Proveedor', render: (t: Ticket) => (
+    { key: 'provider_name', header: 'Proveedor', ordenable: true, render: (t: Ticket) => (
       <span>
         <span className="font-medium">{t.provider_name}</span>
         {t.advertencia_duplicado_fiscal && (
@@ -455,13 +515,13 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       </span>
     ) },
     { key: 'provider_tax_id', header: 'RFC Proveedor', render: (t: Ticket) => t.provider_tax_id ? <code className="text-sm">{t.provider_tax_id}</code> : <span className="text-gray-400">-</span> },
-    { key: 'total_amount', header: 'Total', render: (t: Ticket) => <span className="font-medium text-green-700">{dinero(t.total_amount)}</span> },
+    { key: 'total_amount', header: 'Total', ordenable: true, render: (t: Ticket) => <span className="font-medium text-green-700">{dinero(t.total_amount)}</span> },
     { key: 'tax_amount', header: 'IVA', render: (t: Ticket) => <span className="text-gray-600">{dinero(t.tax_amount)}</span> },
     // `fecha()`, no `new Date(...).toLocaleDateString()`. El segundo pinta el
     // dia ANTERIOR en cualquier zona detras de UTC: un gasto del 1 de octubre
     // sale como 30 de septiembre. MEDIDO el 2026-10-12. Ver `utils/format.ts`.
-    { key: 'expense_date', header: 'Fecha', render: (t: Ticket) => fecha(t.expense_date) },
-    { key: 'category', header: 'Categoría', render: (t: Ticket) => t.category ? <Badge>{t.category}</Badge> : <span className="text-red-500 text-xs uppercase">SIN CLASIFICAR</span> },
+    { key: 'expense_date', header: 'Fecha', ordenable: true, render: (t: Ticket) => fecha(t.expense_date) },
+    { key: 'category', header: 'Categoría', ordenable: true, render: (t: Ticket) => t.category ? <Badge>{t.category}</Badge> : <span className="text-red-500 text-xs uppercase">SIN CLASIFICAR</span> },
     { key: 'actions', header: 'Acciones', render: (t: Ticket) => (
       <div className="flex gap-2">
         {puede('editar') && (
@@ -485,6 +545,26 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   );
 
   const sinClasificarCount = tickets.filter((t) => !t.category || t.category.trim() === '').length;
+
+  // Si el ticket ya tenia una cuenta que no aparece en la busqueda actual, se
+  // conserva como opcion: dejar el <select> en "Sin clasificar" haria que abrir
+  // y cerrar el formulario desclasificara un gasto sin que nadie lo pidiera.
+  const opcionesCuenta = [...categorias];
+  if (
+    formData.tipo_gasto_id
+    && !opcionesCuenta.some((c) => c.id === formData.tipo_gasto_id)
+  ) {
+    opcionesCuenta.unshift({
+      id: formData.tipo_gasto_id,
+      company_id: formData.company_id,
+      clave: '',
+      nombre: formData.category || 'Cuenta actual',
+      variable: true,
+      activo: true,
+      gastos: 0,
+      productos: 0,
+    });
+  }
 
   return (
     <div className="p-6 space-y-6">
@@ -630,7 +710,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
             >
               <option value="">Sin clasificar (quitar categoría)</option>
               {categorias.map(c => (
-                <option key={c.clave} value={c.clave}>{c.etiqueta}</option>
+                <option key={c.id} value={c.id}>{c.nombre}</option>
               ))}
             </select>
             <Button onClick={clasificarSeleccion} disabled={clasificando}>
@@ -682,6 +762,14 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
                 columns={columns}
                 data={tickets}
                 keyField="id"
+                orden={orden}
+                onOrden={cambiarOrden}
+              />
+              <Paginacion
+                pagina={pagina}
+                total={totalTickets}
+                onCambiar={setPagina}
+                etiqueta="tickets"
               />
             </>
           )}
@@ -805,11 +893,38 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
               onChange={e => setFormData({...formData, tax_amount: e.target.value})}
               error={formErrors.tax_amount}
             />
-            <Input
-              label="Categoría" value={formData.category || ''}
-              onChange={e => setFormData({...formData, category: e.target.value})}
-              error={formErrors.category} placeholder="Ej: SUPERMERCADO" maxLength={100}
-            />
+            <div className="flex flex-col gap-1">
+              <label className="text-sm font-medium text-gray-700" htmlFor="ticket-tipo-gasto">
+                Categoría
+              </label>
+              <input
+                id="ticket-busca-categoria"
+                type="search"
+                value={buscaCategoria}
+                onChange={e => setBuscaCategoria(e.target.value)}
+                placeholder="Buscar cuenta en el catálogo"
+                className="px-3 py-2 text-sm border border-gray-300 rounded-lg"
+              />
+              <select
+                id="ticket-tipo-gasto"
+                value={formData.tipo_gasto_id || ''}
+                onChange={e => {
+                  const id = e.target.value || null;
+                  const cuenta = opcionesCuenta.find(c => c.id === id);
+                  setFormData({
+                    ...formData,
+                    tipo_gasto_id: id,
+                    category: cuenta?.nombre ?? '',
+                  });
+                }}
+                className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+              >
+                <option value="">Sin clasificar</option>
+                {opcionesCuenta.map(c => (
+                  <option key={c.id} value={c.id}>{c.nombre}</option>
+                ))}
+              </select>
+            </div>
           </div>
           </div>
           </div>

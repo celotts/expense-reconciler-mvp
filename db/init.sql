@@ -198,6 +198,32 @@ CREATE TABLE IF NOT EXISTS tickets (
         CHECK (spot_check_status IS NULL OR extraction_status = 'AUTO_APROBADO')
 );
 
+-- Bancos registrados. Espejo de db/migrations/0031_bancos_y_estados_de_cuenta.sql.
+CREATE TABLE IF NOT EXISTS bancos (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    nombre VARCHAR(120) NOT NULL UNIQUE,
+    alias VARCHAR(500) NOT NULL DEFAULT '',
+    activo BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Cuentas por empresa. Un estado solo se lee si nombra una de estas cuentas.
+CREATE TABLE IF NOT EXISTS cuentas_bancarias (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    banco_id UUID NOT NULL REFERENCES bancos(id) ON DELETE RESTRICT,
+    alias VARCHAR(80) NOT NULL,
+    numero_cuenta VARCHAR(40) NOT NULL,
+    clabe VARCHAR(18),
+    ultimos4 VARCHAR(4) NOT NULL CHECK (ultimos4 ~ '^[0-9]{4}$'),
+    activa BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ux_cuentas_empresa_banco_numero UNIQUE (company_id, banco_id, numero_cuenta)
+);
+
+CREATE INDEX IF NOT EXISTS ix_cuentas_empresa_activa
+    ON cuentas_bancarias(company_id, activa);
+
 -- Tabla de Movimientos Bancarios
 CREATE TABLE IF NOT EXISTS bank_transactions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -207,8 +233,19 @@ CREATE TABLE IF NOT EXISTS bank_transactions (
     description TEXT NOT NULL,
     reference VARCHAR(100),
     is_reconciled BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    cuenta_id UUID REFERENCES cuentas_bancarias(id) ON DELETE SET NULL,
+    fuente VARCHAR(20) NOT NULL DEFAULT 'manual'
+        CHECK (fuente IN ('manual', 'csv', 'pdf_texto', 'ocr')),
+    confianza NUMERIC(5, 4),
+    huella VARCHAR(64),
+    revisada_por VARCHAR(255),
+    documento_sha256 VARCHAR(64)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_bank_tx_empresa_huella
+    ON bank_transactions(company_id, huella)
+    WHERE huella IS NOT NULL;
 
 -- Tabla de Conciliación
 CREATE TABLE IF NOT EXISTS reconciliations (
@@ -868,7 +905,8 @@ INSERT INTO schema_migrations (nombre) VALUES
     ('0027_costo_del_kardex.sql'),
     ('0028_sesiones_activas.sql'),
     ('0029_estado_empresa.sql'),
-    ('0030_anular_empresa_con_nota.sql')
+    ('0030_anular_empresa_con_nota.sql'),
+    ('0031_bancos_y_estados_de_cuenta.sql')
 ON CONFLICT (nombre) DO NOTHING;
 
 CREATE TABLE ticket_persistence (

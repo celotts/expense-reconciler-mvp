@@ -29,6 +29,7 @@ from app.core.enums import (
     SourceType,
     SpotCheckStatus,
 )
+from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.core.subida import leer_ticket
 from app.core.time import dias_desde, utcnow
 from app.models.company import CompanyModel
@@ -54,6 +55,7 @@ from app.schemas.ticket import (
     TicketReviewRequest,
     TicketUpdate,
 )
+from app.services import tipos_gasto_service as tipos_gasto_svc
 from app.services import vista_previa
 from app.services.accuracy_service import (
     NIVEL_CONFIANZA,
@@ -258,6 +260,24 @@ async def create_ticket(
             status_code=status.HTTP_404_NOT_FOUND, detail="La empresa no existe"
         )
 
+    # La cuenta llega como ID, no como texto: si el texto mandado por un cliente
+    # viejo dijera otra cosa, gana la fila del catalogo. Y se busca DENTRO de la
+    # empresa, para que un ID ajeno no acabe en el cierre de esta.
+    datos = ticket_in.model_dump()
+    tipo_id = datos.pop("tipo_gasto_id", None)
+    if tipo_id is not None:
+        tipo = await tipos_gasto_svc.obtener(db, ticket_in.company_id, tipo_id)
+        if tipo is None or not tipo.activo:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="La cuenta de gasto no existe o está dada de baja en esta empresa",
+            )
+        datos["tipo_gasto_id"] = tipo.id
+        # La etiqueta copiada es la CLAVE, igual que la escribe el servicio de
+        # clasificacion por lote: dos caminos distintos no pueden dejar dos
+        # textos distintos para la misma cuenta.
+        datos["category"] = tipo.clave
+
     decision = gate_manual_ticket(
         provider_name=ticket_in.provider_name,
         total_amount=ticket_in.total_amount,
@@ -272,7 +292,7 @@ async def create_ticket(
         )
 
     ticket = TicketModel(
-        **ticket_in.model_dump(),
+        **datos,
         extraction_status=decision.status.value,
         confidence_source=decision.confidence_source.value,
         confidence=decision.persisted_confidence,
@@ -512,6 +532,7 @@ async def _persist_extracted(
 
 @router.get("/", response_model=list[TicketResponse])
 async def list_tickets(
+    response: Response,
     empresa: EmpresaVisible,
     company_id: UUID | None = None,
     extraction_status: str | None = None,
@@ -519,8 +540,10 @@ async def list_tickets(
     sin_categoria: bool = False,
     con_categoria: bool = False,
     categoria: str | None = None,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    ordenar_por: str | None = Query(None, description="Columna permitida para ORDER BY"),
+    direccion: str = Query("asc", pattern="^(asc|desc)$"),
     db: AsyncSession = Depends(get_db),
 ) -> list[TicketModel]:
     """List tickets with optional company filter and review-state filter.
@@ -579,7 +602,34 @@ async def list_tickets(
             )
         )
 
-    query = query.offset(skip).limit(limit).order_by(TicketModel.expense_date.desc())
+    # El total se cuenta SOBRE LA MISMA consulta filtrada, antes de paginar. Si
+    # se contara con un `select(count())` separado, cada vez que se anadiera un
+    # filtro habria que acordarse de anadirlo en los dos sitios; cuando uno se
+    # olvida, la tabla dice "3 de 200" pero solo hay 3, o peor, dice "1 de 1"
+    # mientras quedan 197 tickets fuera de alcance. La subquery no puede
+    # desincronizarse: es la misma clausula WHERE.
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    response.headers["X-Total-Count"] = str(total or 0)
+
+    # Orden explicitamente antes de paginar. Si no hay orden pedido se mantiene
+    # el criterio de siempre: la fecha del comprobante mas reciente primero.
+    try:
+        expresion = expresion_de_orden(
+            {
+                "expense_date": TicketModel.expense_date,
+                "provider_name": TicketModel.provider_name,
+                "total_amount": TicketModel.total_amount,
+                "category": TicketModel.category,
+                "created_at": TicketModel.created_at,
+            },
+            ordenar_por,
+            direccion,
+        )
+    except OrdenInvalido as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    query = query.order_by(
+        expresion if expresion is not None else TicketModel.expense_date.desc()
+    ).offset(skip).limit(limit)
     result = await db.execute(query)
     return list(result.scalars().all())
 
@@ -1760,6 +1810,21 @@ async def update_ticket(
     ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     update_data = ticket_in.model_dump(exclude_unset=True)
+    # La cuenta se resuelve antes de escribir nada. Mandar `null` desclasifica y
+    # limpia la etiqueta; mandar un ID ajeno o dado de baja no toca el ticket.
+    if "tipo_gasto_id" in update_data:
+        tipo_id = update_data["tipo_gasto_id"]
+        if tipo_id is None:
+            update_data["category"] = None
+        else:
+            tipo = await tipos_gasto_svc.obtener(db, ticket.company_id, tipo_id)
+            if tipo is None or not tipo.activo:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="La cuenta de gasto no existe o está dada de baja en esta empresa",
+                )
+            update_data["tipo_gasto_id"] = tipo.id
+            update_data["category"] = tipo.clave
     # `items` se aparta antes del bucle: sus elementos son `LineaTicketUpdate`, y
     # un `model_dump` los deja como diccionarios, que es justo lo que espera la
     # columna JSON. Setearlo como objeto y dejar que lo caste el driver seria

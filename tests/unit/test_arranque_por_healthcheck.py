@@ -463,6 +463,29 @@ class TestLosEnvFileDelArranque:
                     f"`{objetivo}` abre Compose sin los dos --env-file: {normal}"
                 )
 
+    def test_el_shell_no_gana_a_los_env_file(self):
+        """Los secretos del shell no pueden ganarle a Compose.
+
+        MEDIDO el 2026-11-29: con `POSTGRES_PASSWORD` exportado en el shell con
+        un valor distinto de `.env.local`, Postgres nacía con la clave del
+        archivo y `migraciones` entraba con la del shell; `make up` moría en
+        `password authentication failed` antes de crear la API. Los dos
+        `--env-file` están bien: el que gana es el entorno del proceso. Quitar
+        una sola de las tres variables de `unexport` vuelve a abrir la puerta.
+        """
+        makefile = (RAIZ / "Makefile").read_text(encoding="utf-8")
+        directivas = [
+            linea.split()
+            for linea in makefile.splitlines()
+            if linea.strip().startswith("unexport ")
+        ]
+        assert directivas, "Makefile no tiene `unexport`: el shell gana a .env.local"
+        secretos = {nombre for directiva in directivas for nombre in directiva[1:]}
+        esperados = {"SECRET_KEY", "POSTGRES_PASSWORD", "password_inicial"}
+        assert esperados <= secretos, (
+            f"faltan secretos en `unexport`: {sorted(esperados - secretos)}"
+        )
+
     @staticmethod
     def _entorno(compose: dict, nombre: str) -> str:
         # `postgres-reconciler` declara el entorno como mapping; los otros,

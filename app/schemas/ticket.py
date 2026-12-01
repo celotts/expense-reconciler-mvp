@@ -151,6 +151,10 @@ class TicketBase(BaseModel):
 
 class TicketCreate(TicketBase):
     company_id: UUID
+    # La cuenta de gasto es una fila del catalogo, no texto libre. Se acepta el
+    # ID aqui para que la alta desde la pantalla no tenga que hacer un PATCH
+    # despues, y el router deriva `category` del nombre de esa fila.
+    tipo_gasto_id: UUID | None = None
 
 
 class LineaTicketUpdate(BaseModel):
@@ -185,6 +189,9 @@ class TicketUpdate(BaseModel):
     tax_amount: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     expense_date: date | None = None
     category: str | None = Field(None, max_length=100)
+    # `null` desclasifica. El texto `category` se mantiene por compatibilidad con
+    # clientes viejos, pero cuando llega el ID manda la fila del catalogo.
+    tipo_gasto_id: UUID | None = None
     raw_text: str | None = None
     # El subtotal entra en la correccion porque es lo que permite comprobar
     # `subtotal + IVA == total` DESPUES de que una persona corrigio el total. Sin
@@ -393,6 +400,11 @@ class TicketResponse(BaseModel):
     ieps_amount: Decimal | None = None
     expense_date: date
     category: str | None = None
+    # La cuenta de gasto es la verdad; `category` es la etiqueta copiada que
+    # leen los reportes viejos. Viaja en la respuesta para que la tabla y el
+    # formulario puedan trabajar con el ID y no con texto libre: dos tickets con
+    # la misma cuenta tienen que apuntar a la MISMA fila del catalogo.
+    tipo_gasto_id: UUID | None = None
     raw_text: str | None = None
     # LAS LINEAS DEL COMPROBANTE, y por que van en la respuesta.
     #

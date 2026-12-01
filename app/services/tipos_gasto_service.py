@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.categorias import CATEGORIAS
 from app.core.enums import EstadoAutorizacion
+from app.core.orden import expresion_de_orden
 from app.models.ticket import TicketModel
 from app.models.tipo_gasto import TipoGastoModel
 
@@ -120,8 +121,56 @@ async def asegurar_catalogo(db: AsyncSession, company_id: UUID) -> int:
     return len(faltantes)
 
 
+def _consulta_del_catalogo(
+    company_id: UUID, *, incluir_inactivos: bool = False, buscar: str | None = None
+):
+    """La clausula WHERE del catalogo, en un solo sitio.
+
+    El total y la pagina tienen que venir de AQUI. Si el router escribiera los
+    filtros por un lado y el contador por otro, anadir "solo activas" en uno
+    dejaria al otro contando bajas, y la tabla diria "12 cuentas" con 10 visibles
+    que no terminan de cuadrar.
+
+    `buscar` existe para el desplegable de Tickets: con cien cuentas, traerlas
+    todas al navegador para elegir una es el mismo error que paginar la tabla y
+    traer el catalogo entero por otro lado. El filtro va en la BD y cuenta con
+    las mismas palabras que se buscaron.
+    """
+    consulta = select(TipoGastoModel).where(TipoGastoModel.company_id == company_id)
+    if not incluir_inactivos:
+        consulta = consulta.where(TipoGastoModel.activo.is_(True))
+    if buscar:
+        patron = f"%{buscar.strip()}%"
+        consulta = consulta.where(
+            TipoGastoModel.nombre.ilike(patron) | TipoGastoModel.clave.ilike(patron)
+        )
+    return consulta
+
+
+async def contar(
+    db: AsyncSession,
+    company_id: UUID,
+    *,
+    incluir_inactivos: bool = False,
+    buscar: str | None = None,
+) -> int:
+    """Cuantas cuentas hay, con los MISMOS filtros que `listar`."""
+    consulta = _consulta_del_catalogo(
+        company_id, incluir_inactivos=incluir_inactivos, buscar=buscar
+    )
+    return int(await db.scalar(select(func.count()).select_from(consulta.subquery())) or 0)
+
+
 async def listar(
-    db: AsyncSession, company_id: UUID, *, incluir_inactivos: bool = False
+    db: AsyncSession,
+    company_id: UUID,
+    *,
+    incluir_inactivos: bool = False,
+    buscar: str | None = None,
+    skip: int = 0,
+    limit: int | None = None,
+    ordenar_por: str | None = None,
+    direccion: str = "asc",
 ) -> list[TipoGastoModel]:
     """Las cuentas de la empresa, en el orden en que se leen mejor.
 
@@ -129,11 +178,34 @@ async def listar(
     una cuenta esta buscando "Combustible", no "COMBUSTIBLE". Las dadas de baja
     al final y solo si se piden, porque un gasto viejo puede apuntar a una cuenta
     que ya no esta en el catalogo y esa fila tiene que poder seguir mostrandose.
+
+    `skip`/`limit` son opcionales para no cambiar el contrato de quien ya pide el
+    catalogo entero (los desplegables lo necesitan). La pantalla del mantenedor
+    los manda siempre.
     """
-    consulta = select(TipoGastoModel).where(TipoGastoModel.company_id == company_id)
-    if not incluir_inactivos:
-        consulta = consulta.where(TipoGastoModel.activo.is_(True))
-    consulta = consulta.order_by(TipoGastoModel.activo.desc(), TipoGastoModel.nombre)
+    consulta = _consulta_del_catalogo(
+        company_id, incluir_inactivos=incluir_inactivos, buscar=buscar
+    )
+    # La columna pedida se aplica ANTES del OFFSET: ordenar la pagina en el
+    # navegador daria una tabla distinta en cada pagina. Sin peticion explicita
+    # se conserva el orden canonico (activas primero, luego por nombre).
+    expresion = expresion_de_orden(
+        {
+            "clave": TipoGastoModel.clave,
+            "nombre": TipoGastoModel.nombre,
+            "activo": TipoGastoModel.activo,
+        },
+        ordenar_por,
+        direccion,
+    )
+    consulta = consulta.order_by(
+        expresion if expresion is not None else TipoGastoModel.activo.desc(),
+        TipoGastoModel.nombre,
+    )
+    if skip:
+        consulta = consulta.offset(skip)
+    if limit is not None:
+        consulta = consulta.limit(limit)
     return list((await db.execute(consulta)).scalars().all())
 
 

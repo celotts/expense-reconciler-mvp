@@ -3,6 +3,8 @@ from fastapi import APIRouter, Depends
 from app.api.auth import router as auth_router
 from app.api.auditoria import router as auditoria_router
 from app.api.bank_transactions import router as bank_transactions_router
+from app.api.bancos import router as bancos_router
+from app.api.estados_cuenta import router as estados_cuenta_router
 from app.api.caja_chica import router as caja_chica_router
 from app.api.categorias import router as categorias_router
 from app.api.duplicados import router as duplicados_router
@@ -115,6 +117,21 @@ api_router.include_router(
     bank_transactions_router,
     prefix="/bank-transactions",
     tags=["Bank Transactions"],
+    dependencies=PROTEGIDOS,
+)
+# Bancos registrados y lectura de estados. Token a nivel de router, como el
+# resto: el preview no escribe, pero lee un archivo del servidor y por eso no
+# puede ser publico.
+api_router.include_router(
+    bancos_router,
+    prefix="/bancos",
+    tags=["Bancos"],
+    dependencies=PROTEGIDOS,
+)
+api_router.include_router(
+    estados_cuenta_router,
+    prefix="/estados-cuenta",
+    tags=["Estados de Cuenta"],
     dependencies=PROTEGIDOS,
 )
 api_router.include_router(

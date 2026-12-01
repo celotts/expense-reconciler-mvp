@@ -46,6 +46,7 @@ export const ORDEN_PAGINAS: readonly Page[] = [
   'dashboard',
   'scan',
   'tickets',
+  'categorias',
   'review',
   'spotcheck',
   'bank',
@@ -63,6 +64,9 @@ const SOLO_CONSULTA: readonly Page[] = [
 ];
 
 export const PAGINAS_POR_ROL: Record<RolDeEmpresa, readonly Page[]> = {
+  // El catalogo es autoridad: crearlo o renombrarlo pertenece a la misma
+  // decision que dar acceso. Quien solo clasifica gastos elige una cuenta, no
+  // la inventa.
   owner: TODAS,
   admin: TODAS,
   accountant: [

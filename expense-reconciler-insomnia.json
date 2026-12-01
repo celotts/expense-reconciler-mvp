@@ -729,6 +729,18 @@
           "value": "100",
           "disabled": false,
           "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
         }
       ],
       "headers": [
@@ -956,7 +968,7 @@
       "method": "POST",
       "body": {
         "mimeType": "application/json",
-        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"company_id\": \"{{ company_id }}\"\n}"
+        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"company_id\": \"{{ company_id }}\",\n  \"tipo_gasto_id\": \"texto\"\n}"
       },
       "parameters": [],
       "headers": [
@@ -984,7 +996,7 @@
       "method": "PATCH",
       "body": {
         "mimeType": "application/json",
-        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0,\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"periodo_cerrado_override\": false,\n  \"periodo_cerrado_motivo\": \"texto\",\n  \"items\": [\n    \"texto\"\n  ]\n}"
+        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"tipo_gasto_id\": \"texto\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0,\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"periodo_cerrado_override\": false,\n  \"periodo_cerrado_motivo\": \"texto\",\n  \"items\": [\n    \"texto\"\n  ]\n}"
       },
       "parameters": [],
       "headers": [
@@ -2527,6 +2539,18 @@
           "value": "100",
           "disabled": false,
           "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
         }
       ],
       "headers": [
@@ -2820,7 +2844,7 @@
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
-      "name": "Reconciliations",
+      "name": "Bancos y cuentas",
       "environment": {},
       "metaSortKey": -988,
       "collectionId": "col_api",
@@ -2833,6 +2857,335 @@
     {
       "_id": "req_80",
       "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b1. Registrar banco (catalogo global; solo owner/admin)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"alias\": \"\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/",
+      "metaSortKey": 80,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_81",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b2. Bancos registrados",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "incluir_inactivos",
+          "value": "False",
+          "disabled": true,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/",
+      "metaSortKey": 81,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_82",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b3. Corregir un banco",
+      "description": "",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"alias\": \"texto\",\n  \"activo\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/{{ banco_id }}",
+      "metaSortKey": 82,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_83",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b4. Dar de baja un banco (deja de identificar estados)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/{{ banco_id }}/desactivar",
+      "metaSortKey": 83,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_84",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b5. Registrar cuenta de la empresa (solo owner/admin)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"banco_id\": \"texto\",\n  \"alias\": \"texto\",\n  \"numero_cuenta\": \"texto\",\n  \"clabe\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas",
+      "metaSortKey": 84,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_85",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b6. Cuentas de la empresa (enmascaradas)",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "incluir_inactivas",
+          "value": "False",
+          "disabled": true,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas",
+      "metaSortKey": 85,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_86",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b7. Corregir una cuenta",
+      "description": "",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"alias\": \"texto\",\n  \"clabe\": \"texto\",\n  \"activa\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas/{{ cuenta_id }}",
+      "metaSortKey": 86,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_87",
+      "parentId": "fld_12",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b8. Dar de baja una cuenta",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas/{{ cuenta_id }}/desactivar",
+      "metaSortKey": 87,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_13",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Estados de cuenta",
+      "environment": {},
+      "metaSortKey": -987,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_88",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "e1. Leer estado de cuenta (preview firmado; NO guarda movimientos)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "multipart/form-data",
+        "params": [
+          {
+            "name": "file",
+            "type": "file",
+            "fileName": "",
+            "description": ""
+          },
+          {
+            "name": "cuenta_id",
+            "value": "texto",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "decimal_separator",
+            "value": ".",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "thousands_separator",
+            "value": ",",
+            "type": "text",
+            "description": ""
+          }
+        ]
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/estados-cuenta/preview",
+      "metaSortKey": 88,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_89",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "e2. Confirmar y guardar (cuenta y filas salen del token; la persona firma)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"preview_token\": \"texto\",\n  \"cuenta_confirmada\": false,\n  \"filas\": [\n    \"texto\"\n  ]\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/estados-cuenta/confirmar",
+      "metaSortKey": 89,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_14",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Reconciliations",
+      "environment": {},
+      "metaSortKey": -986,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_90",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1. Conciliaciones  <- fija {{ reconciliation_id }}",
@@ -2875,7 +3228,7 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/",
-      "metaSortKey": 80,
+      "metaSortKey": 90,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -2887,8 +3240,8 @@
       ]
     },
     {
-      "_id": "req_81",
-      "parentId": "fld_12",
+      "_id": "req_91",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1b. Crear una conciliacion a mano",
@@ -2910,13 +3263,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/",
-      "metaSortKey": 81,
+      "metaSortKey": 91,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_82",
-      "parentId": "fld_12",
+      "_id": "req_92",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2. Correr el motor de conciliacion",
@@ -2938,13 +3291,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/run",
-      "metaSortKey": 82,
+      "metaSortKey": 92,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_83",
-      "parentId": "fld_12",
+      "_id": "req_93",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2b. Ver una conciliacion",
@@ -2962,13 +3315,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 83,
+      "metaSortKey": 93,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_84",
-      "parentId": "fld_12",
+      "_id": "req_94",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r3. Corregir un veredicto a mano",
@@ -2990,13 +3343,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 84,
+      "metaSortKey": 94,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_85",
-      "parentId": "fld_12",
+      "_id": "req_95",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r4. Borrar una conciliacion",
@@ -3014,13 +3367,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 85,
+      "metaSortKey": 95,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_86",
-      "parentId": "fld_12",
+      "_id": "req_96",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r6. Exportar Excel",
@@ -3063,13 +3416,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/excel",
-      "metaSortKey": 86,
+      "metaSortKey": 96,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_87",
-      "parentId": "fld_12",
+      "_id": "req_97",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r7. Exportar CONTPAQI",
@@ -3118,13 +3471,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/contpaqi",
-      "metaSortKey": 87,
+      "metaSortKey": 97,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_88",
-      "parentId": "fld_12",
+      "_id": "req_98",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r8. Exportar generico",
@@ -3173,13 +3526,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/generic",
-      "metaSortKey": 88,
+      "metaSortKey": 98,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_89",
-      "parentId": "fld_12",
+      "_id": "req_99",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r9. Mapeos contables  <- fija {{ mapping_id }}",
@@ -3204,13 +3557,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings",
-      "metaSortKey": 89,
+      "metaSortKey": 99,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_90",
-      "parentId": "fld_12",
+      "_id": "req_100",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r10. Crear mapeo contable",
@@ -3232,13 +3585,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings",
-      "metaSortKey": 90,
+      "metaSortKey": 100,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_91",
-      "parentId": "fld_12",
+      "_id": "req_101",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r11. Ver un mapeo",
@@ -3256,13 +3609,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 91,
+      "metaSortKey": 101,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_92",
-      "parentId": "fld_12",
+      "_id": "req_102",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r12. Corregir un mapeo",
@@ -3284,13 +3637,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 92,
+      "metaSortKey": 102,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_93",
-      "parentId": "fld_12",
+      "_id": "req_103",
+      "parentId": "fld_14",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r13. Borrar un mapeo",
@@ -3308,18 +3661,18 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 93,
+      "metaSortKey": 103,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_13",
+      "_id": "fld_15",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Reports",
       "environment": {},
-      "metaSortKey": -987,
+      "metaSortKey": -985,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3328,8 +3681,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_94",
-      "parentId": "fld_13",
+      "_id": "req_104",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1. Informe de cierre (JSON, para revisar antes de firmar)",
@@ -3360,13 +3713,13 @@
         }
       ],
       "url": "{{ base_url }}/reports/cierre-mensual",
-      "metaSortKey": 94,
+      "metaSortKey": 104,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_95",
-      "parentId": "fld_13",
+      "_id": "req_105",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2. Descargar el PDF  <- lo que se entrega al cliente",
@@ -3397,18 +3750,18 @@
         }
       ],
       "url": "{{ base_url }}/reports/cierre-mensual.pdf",
-      "metaSortKey": 95,
+      "metaSortKey": 105,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_14",
+      "_id": "fld_16",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Auditoria",
       "environment": {},
-      "metaSortKey": -986,
+      "metaSortKey": -984,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3417,8 +3770,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_96",
-      "parentId": "fld_14",
+      "_id": "req_106",
+      "parentId": "fld_16",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "a1. Evento de auditoria  <- navegacion/pantalla",
@@ -3440,13 +3793,13 @@
         }
       ],
       "url": "{{ base_url }}/auditoria/evento",
-      "metaSortKey": 96,
+      "metaSortKey": 106,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_97",
-      "parentId": "fld_14",
+      "_id": "req_107",
+      "parentId": "fld_16",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "a2. Rastro de auditoria  (SOLO perfiles privilegiados; los demas, 403)",
@@ -3501,18 +3854,18 @@
         }
       ],
       "url": "{{ base_url }}/auditoria",
-      "metaSortKey": 97,
+      "metaSortKey": 107,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_15",
+      "_id": "fld_17",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Sistema",
       "environment": {},
-      "metaSortKey": -985,
+      "metaSortKey": -983,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3521,8 +3874,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_98",
-      "parentId": "fld_15",
+      "_id": "req_108",
+      "parentId": "fld_17",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s1. Respaldo de la base de datos  (descarga SQL, solo admin)",
@@ -3540,18 +3893,18 @@
         }
       ],
       "url": "{{ base_url }}/sistema/backup",
-      "metaSortKey": 98,
+      "metaSortKey": 108,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_16",
+      "_id": "fld_18",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Caja chica",
       "environment": {},
-      "metaSortKey": -984,
+      "metaSortKey": -982,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3560,8 +3913,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_99",
-      "parentId": "fld_16",
+      "_id": "req_109",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc2. Listar cajas",
@@ -3586,13 +3939,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/",
-      "metaSortKey": 99,
+      "metaSortKey": 109,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_100",
-      "parentId": "fld_16",
+      "_id": "req_110",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc1. Abrir caja chica  <- fija {{ caja_id }}",
@@ -3614,13 +3967,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/",
-      "metaSortKey": 100,
+      "metaSortKey": 110,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_101",
-      "parentId": "fld_16",
+      "_id": "req_111",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc3. Ver caja y su kardex",
@@ -3638,13 +3991,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}",
-      "metaSortKey": 101,
+      "metaSortKey": 111,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_102",
-      "parentId": "fld_16",
+      "_id": "req_112",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc4. Corregir nombre / responsable / umbral",
@@ -3666,13 +4019,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}",
-      "metaSortKey": 102,
+      "metaSortKey": 112,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_103",
-      "parentId": "fld_16",
+      "_id": "req_113",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc9. Cerrar caja (solo desde en_revision)",
@@ -3690,13 +4043,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/cerrar",
-      "metaSortKey": 103,
+      "metaSortKey": 113,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_104",
-      "parentId": "fld_16",
+      "_id": "req_114",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc10. Conciliar caja contra el banco (solo lectura)",
@@ -3714,13 +4067,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/conciliacion-bancaria",
-      "metaSortKey": 104,
+      "metaSortKey": 114,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_105",
-      "parentId": "fld_16",
+      "_id": "req_115",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc7. Enviar a revision (congela movimientos)",
@@ -3738,13 +4091,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/en-revision",
-      "metaSortKey": 105,
+      "metaSortKey": 115,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_106",
-      "parentId": "fld_16",
+      "_id": "req_116",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc6. Kardex de la caja",
@@ -3762,13 +4115,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/movimientos",
-      "metaSortKey": 106,
+      "metaSortKey": 116,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_107",
-      "parentId": "fld_16",
+      "_id": "req_117",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc5. Registrar movimiento  (banco solo si origen_fondo=banco)",
@@ -3790,13 +4143,13 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/movimientos",
-      "metaSortKey": 107,
+      "metaSortKey": 117,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_108",
-      "parentId": "fld_16",
+      "_id": "req_118",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "cc8. Reabrir una caja en revision",
@@ -3814,18 +4167,18 @@
         }
       ],
       "url": "{{ base_url }}/caja-chica/{{ caja_id }}/reabrir",
-      "metaSortKey": 108,
+      "metaSortKey": 118,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_17",
+      "_id": "fld_19",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Duplicados",
       "environment": {},
-      "metaSortKey": -983,
+      "metaSortKey": -981,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3834,8 +4187,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_109",
-      "parentId": "fld_17",
+      "_id": "req_119",
+      "parentId": "fld_19",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "d1. Buscar duplicado por huella fiscal ANTES de contar el gasto",
@@ -3857,13 +4210,13 @@
         }
       ],
       "url": "{{ base_url }}/duplicados/buscar",
-      "metaSortKey": 109,
+      "metaSortKey": 119,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_110",
-      "parentId": "fld_17",
+      "_id": "req_120",
+      "parentId": "fld_19",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "d2. Resumen de duplicados (total sin contar dos veces)",
@@ -3888,18 +4241,18 @@
         }
       ],
       "url": "{{ base_url }}/duplicados/resumen",
-      "metaSortKey": 110,
+      "metaSortKey": 120,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_18",
+      "_id": "fld_20",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Tipos de gasto",
       "environment": {},
-      "metaSortKey": -982,
+      "metaSortKey": -980,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3908,8 +4261,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_111",
-      "parentId": "fld_18",
+      "_id": "req_121",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g1. Sembrar cuentas basicas (POST: es una escritura idempotente)",
@@ -3927,13 +4280,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/sembrar",
-      "metaSortKey": 111,
+      "metaSortKey": 121,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_112",
-      "parentId": "fld_18",
+      "_id": "req_122",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g2. Listar cuentas de la empresa activa",
@@ -3949,6 +4302,36 @@
           "value": "False",
           "disabled": true,
           "description": ""
+        },
+        {
+          "name": "q",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "skip",
+          "value": "0",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "limit",
+          "value": "100",
+          "disabled": false,
+          "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
         }
       ],
       "headers": [
@@ -3958,13 +4341,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto",
-      "metaSortKey": 112,
+      "metaSortKey": 122,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_113",
-      "parentId": "fld_18",
+      "_id": "req_123",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g3. Crear una cuenta",
@@ -3986,13 +4369,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto",
-      "metaSortKey": 113,
+      "metaSortKey": 123,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_114",
-      "parentId": "fld_18",
+      "_id": "req_124",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g4. Corregir o dar de baja una cuenta (activo=false)",
@@ -4014,13 +4397,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/{{ tipo_id }}",
-      "metaSortKey": 114,
+      "metaSortKey": 124,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_115",
-      "parentId": "fld_18",
+      "_id": "req_125",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g5. Clasificar la seleccion de una vez (avisa si no clasifico todo)",
@@ -4042,13 +4425,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/tickets/cuenta",
-      "metaSortKey": 115,
+      "metaSortKey": 125,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_116",
-      "parentId": "fld_18",
+      "_id": "req_126",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g5b. Asignar cuenta a un ticket (escribe id y texto juntos)",
@@ -4070,13 +4453,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/cuenta",
-      "metaSortKey": 116,
+      "metaSortKey": 126,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_117",
-      "parentId": "fld_18",
+      "_id": "req_127",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g6. Cuenta por omision de un producto (NO se hereda al gasto)",
@@ -4098,13 +4481,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/productos/{{ producto_id }}/cuenta",
-      "metaSortKey": 117,
+      "metaSortKey": 127,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_118",
-      "parentId": "fld_18",
+      "_id": "req_128",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g7. Conteo de autorizaciones",
@@ -4122,13 +4505,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/autorizacion",
-      "metaSortKey": 118,
+      "metaSortKey": 128,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_119",
-      "parentId": "fld_18",
+      "_id": "req_129",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g8. Cola de autorizacion (datos planos, sin raw_text)",
@@ -4153,13 +4536,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/autorizacion/pendientes",
-      "metaSortKey": 119,
+      "metaSortKey": 129,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_120",
-      "parentId": "fld_18",
+      "_id": "req_130",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g9. Autorizar un gasto (firma del token; exige APROBAR)",
@@ -4177,13 +4560,13 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/autorizar",
-      "metaSortKey": 120,
+      "metaSortKey": 130,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_121",
-      "parentId": "fld_18",
+      "_id": "req_131",
+      "parentId": "fld_20",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "g10. Rechazar con motivo (exige APROBAR)",
@@ -4205,18 +4588,18 @@
         }
       ],
       "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/rechazar",
-      "metaSortKey": 121,
+      "metaSortKey": 131,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_19",
+      "_id": "fld_21",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Sin /api/v1",
       "environment": {},
-      "metaSortKey": -981,
+      "metaSortKey": -979,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -4225,8 +4608,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_122",
-      "parentId": "fld_19",
+      "_id": "req_132",
+      "parentId": "fld_21",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Health",
@@ -4239,7 +4622,7 @@
       "parameters": [],
       "headers": [],
       "url": "{{ api_root }}/health",
-      "metaSortKey": 122,
+      "metaSortKey": 132,
       "collectionId": "col_api",
       "_type": "request",
       "authentication": {

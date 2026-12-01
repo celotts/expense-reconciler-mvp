@@ -14,6 +14,7 @@ import { Cierre } from './pages/Cierre';
 import { CajaChica } from './pages/CajaChica';
 import { Auditoria } from './pages/Auditoria';
 import { Mantenimiento } from './pages/Mantenimiento';
+import { Categorias } from './pages/Categorias';
 import { NavegacionProvider } from './contextos/Navegacion';
 import { useNavegacion, type Page } from './contextos/NavegacionContexto';
 import { SesionProvider } from './contextos/Sesion';
@@ -41,6 +42,7 @@ const navigation: { key: Page; label: string; icon: typeof HomeIcon }[] = [
   { key: 'dashboard', label: 'Inicio', icon: HomeIcon },
   { key: 'scan', label: 'Escáner', icon: FolderScanIcon },
   { key: 'tickets', label: 'Tickets', icon: DocumentIcon },
+  { key: 'categorias', label: 'Categorías', icon: ClipboardCheckIcon },
   { key: 'review', label: 'Cola de revisión', icon: InboxIcon },
   { key: 'spotcheck', label: 'Muestreo', icon: CheckBadgeIcon },
   { key: 'bank', label: 'Banco', icon: BankIcon },
@@ -217,6 +219,7 @@ function AppInner() {
       // El filtro viene del tablero: al pulsar la barra gris de "sin clasificar"
       // se abre esta pantalla ya filtrada, no la lista completa.
       case 'tickets': return <Tickets filtroInicial={filtroTickets ?? 'todos'} />;
+      case 'categorias': return <Categorias />;
       case 'scan': return <Scan />;
       case 'review': return <ReviewQueue />;
       case 'spotcheck': return <SpotCheck />;

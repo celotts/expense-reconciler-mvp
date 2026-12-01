@@ -179,6 +179,12 @@ CARPETAS: list[tuple[str, str]] = [
     ("/usuarios", "Usuarios"),
     ("/inventario", "Inventario"),
     ("/bank-transactions", "Bank Transactions"),
+    # El catalogo y la lectura de estados son DOS carpetas, no una: registrar un
+    # banco es administracion (puede hacerlo owner/admin) y leer un estado es una
+    # propuesta firmada que cualquier empresa con acceso puede revisar. Mezclarlas
+    # sugeriria que para leer un estado hay que crear un banco primero.
+    ("/bancos", "Bancos y cuentas"),
+    ("/estados-cuenta", "Estados de cuenta"),
     ("/reconciliations", "Reconciliations"),
     ("/reports", "Reports"),
     ("/auditoria", "Auditoria"),
@@ -344,6 +350,26 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("GET", "/bank-transactions/{transaction_id}"): "r5e. Ver un movimiento",
     ("PATCH", "/bank-transactions/{transaction_id}"): "r5f. Corregir un movimiento",
     ("DELETE", "/bank-transactions/{transaction_id}"): "r5g. Borrar un movimiento",
+    # --- Catalogo de bancos y lectura de estados -----------------------------
+    # El banco es global y la cuenta es por empresa. Registrar uno no da acceso
+    # a ninguno: las dos altas son de owner/admin y la guardia lo comprueba.
+    # Las respuestas traen SOLO mascaras; el numero completo no sale de la API.
+    ("POST", "/bancos/"): "b1. Registrar banco (catalogo global; solo owner/admin)",
+    ("GET", "/bancos/"): "b2. Bancos registrados",
+    ("PATCH", "/bancos/{banco_id}"): "b3. Corregir un banco",
+    ("POST", "/bancos/{banco_id}/desactivar"): "b4. Dar de baja un banco (deja de identificar estados)",
+    ("POST", "/bancos/cuentas"): "b5. Registrar cuenta de la empresa (solo owner/admin)",
+    ("GET", "/bancos/cuentas"): "b6. Cuentas de la empresa (enmascaradas)",
+    ("PATCH", "/bancos/cuentas/{cuenta_id}"): "b7. Corregir una cuenta",
+    ("POST", "/bancos/cuentas/{cuenta_id}/desactivar"): "b8. Dar de baja una cuenta",
+    # Preview NO guarda y confirmar NO acepta cuenta_id: sale del token firmado.
+    # El nombre lo dice porque correrlas al reves no tiene sentido.
+    ("POST", "/estados-cuenta/preview"): (
+        "e1. Leer estado de cuenta (preview firmado; NO guarda movimientos)"
+    ),
+    ("POST", "/estados-cuenta/confirmar"): (
+        "e2. Confirmar y guardar (cuenta y filas salen del token; la persona firma)"
+    ),
     ("GET", "/reconciliations/export/excel"): "r6. Exportar Excel",
     ("GET", "/reconciliations/export/contpaqi"): "r7. Exportar CONTPAQI",
     ("GET", "/reconciliations/export/generic"): "r8. Exportar generico",

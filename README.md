@@ -203,18 +203,25 @@ siga cabiendo en la VM.
 ### Archivos de entorno
 
 Hay **tres** archivos y solo uno se versiona. La configuración se comparte; los secretos no.
+`.env.example` es la plantilla **completa**: nombra las 57 variables que consume el proyecto,
+incluidos los secretos como comentario sin valor. `.env` y `.env.local` no tienen que copiarla
+entera: llevan solo lo que esta máquina necesita.
 
 | Archivo | Versionado | Qué lleva | Quién lo lee |
 |---|---|---|---|
-| `.env.example` | **sí** | plantilla, sin valores de secreto | tú |
-| `.env` | no | solo configuración: IA, rutas, OCR, CORS, `email` | `docker compose --env-file .env ...` y `app/core/config.py` |
-| `.env.local` | no, `chmod 600` | solo `SECRET_KEY` y `POSTGRES_PASSWORD` | los mismos dos, y **gana** sobre `.env` |
+| `.env.example` | **sí** | plantilla completa, sin valores de secreto | `make env-check` y tú |
+| `.env` | no | solo configuración local: IA, rutas, OCR, CORS, `email` | `docker compose --env-file .env ...` y `app/core/config.py` |
+| `.env.local` | no, `chmod 600` | exactamente `SECRET_KEY` y `POSTGRES_PASSWORD` | los mismos dos, y **gana** sobre `.env` |
 
 ```bash
-cp .env.example .env
-touch .env.local
-chmod 600 .env .env.local   # con 644 cualquiera con una sesión en la máquina los lee
-# Rellena SECRET_KEY y POSTGRES_PASSWORD en .env.local:
+make env-check   # solo lee: faltantes, duplicados, secretos mal puestos. No modifica nada.
+make env-init    # crea .env y .env.local SOLO si no existen; nunca sobrescribe.
+```
+
+`env-init` usa `open("x")`: si tus archivos ya existen, los deja intactos y dice
+`ya existe; no tocado`. Si quieres generar la clave a mano:
+
+```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
@@ -223,8 +230,9 @@ las recetas que abren el proyecto pasan los dos archivos, incluido el segundo pa
 `make up` (el que espera con `--wait`). Pero `env_file:` **sí** inyecta variables dentro del
 contenedor: quitar `.env.local` de ahí deja a la API sin `SECRET_KEY` y cada `--reload` cierra
 las sesiones. Los dos mecanismos son distintos y los dos hacen falta. Las variables exportadas
-en el shell ganan sobre ambos archivos: si tienes `POSTGRES_PASSWORD` o `SECRET_KEY` en el
-entorno, haz `unset` antes de `make up` o verás una clave distinta de la del archivo.
+en el shell ganan sobre ambos archivos. `make` ya hace `unexport SECRET_KEY
+POSTGRES_PASSWORD password_inicial`, así que esas tres no pueden venir del shell: si llamas a
+`docker compose` directamente, haz `unset` primero o verás una clave distinta de la del archivo.
 
 `docker-compose.yml` es el único sitio donde se arma una URL con contraseña:
 `${POSTGRES_PASSWORD:?...}`. Ese `:?` es el chequeo de arranque: si falta `.env.local`,

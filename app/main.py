@@ -29,6 +29,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # El total de las tablas paginadas viaja en este header. Sin exponerlo, el
+    # navegador hace la peticion y descarta la cabecera: la tabla creeria que
+    # solo existe la pagina que recibio y no podria ir a las demas.
+    expose_headers=["X-Total-Count"],
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

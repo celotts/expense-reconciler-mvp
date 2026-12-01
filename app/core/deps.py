@@ -681,6 +681,19 @@ def _permiso_de_la_peticion(request: Request) -> Permiso | None:
         and ruta.endswith(("/autorizar", "/rechazar"))
     ):
         return Permiso.APROBAR
+    # Crear, renombrar o sembrar una cuenta del catalogo es administrar, no
+    # crear un gasto. Sin esta linea un `operator` —que puede crear tickets— podia
+    # meter su propia cuenta con un curl, y el cierre agruparia por una clave que
+    # nadie con dentro de la empresa decidio. Asignar una cuenta a un ticket NO
+    # es administrar: el operador clasifica, pero no inventa la clasificacion.
+    if ruta.startswith("/api/v1/tipos-gasto") and "/tickets/" not in ruta:
+        if metodo in {"POST", "PATCH", "PUT", "DELETE"}:
+            return Permiso.ADMINISTRAR
+    # Registrar un banco o una cuenta es administrar, no crear un movimiento.
+    # Sin esto, un `operator` podria dar de alta la cuenta contra la que luego
+    # se concilian sus propios gastos, y la evidencia bancaria seria suya.
+    if ruta.startswith("/api/v1/bancos") and metodo in {"POST", "PATCH", "PUT", "DELETE"}:
+        return Permiso.ADMINISTRAR
     if "/spot-check" in ruta or ruta.endswith("/review"):
         return Permiso.APROBAR
     if ruta.startswith("/api/v1/reconciliations/run"):

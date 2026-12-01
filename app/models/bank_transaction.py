@@ -29,6 +29,27 @@ class BankTransactionModel(Base):
     is_reconciled: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at = Column(TIMESTAMP(timezone=True), default=utcnow)
 
+    # Procedencia del movimiento. `csv` es la puerta antigua, que no guardaba
+    # fuente; `pdf_texto` y `ocr` salen del lector de estados de cuenta.
+    fuente = Column(String(20), nullable=False, default="manual")
+    cuenta_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("cuentas_bancarias.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Confianza del lector. Null cuando nadie leyó el dato (manual/CSV) o cuando
+    # una persona lo corrigio: un numero corregido no tiene confianza de maquina.
+    confianza = Column(Numeric(5, 4), nullable=True)
+    # Huella (empresa, fecha, importe, concepto). Evita guardar dos veces el
+    # mismo estado; el indice parcial vive en init.sql y en la migracion 0031.
+    huella = Column(String(64), nullable=True, index=True)
+    revisada_por = Column(String(255), nullable=True)
+    # Hash de los bytes del estado que produjo el movimiento. Sin el, una fila
+    # podria decir "pdf_texto" sin que hubiera documento que la sostenga.
+    documento_sha256 = Column(String(64), nullable=True)
+
+    cuenta = relationship("CuentaBancariaModel", backref="movimientos")
+
     # `passive_deletes=True`: la FK es `ON DELETE CASCADE` en la base, y sin
     # este `True` el ORM manda `UPDATE bank_transactions SET company_id=NULL`
     # antes del DELETE. Ver el mismo argumento en `app/models/ticket.py`.

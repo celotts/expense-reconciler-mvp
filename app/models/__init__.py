@@ -1,6 +1,7 @@
 from app.models.company import CompanyModel
 from app.models.ticket import TicketModel
 from app.models.bank_transaction import BankTransactionModel
+from app.models.banco import BancoModel, CuentaBancariaModel
 from app.models.reconciliation import ReconciliationModel
 from app.models.accounting_mapping import AccountingMappingModel
 from app.models.ticket_document import TicketDocumentModel
@@ -25,6 +26,8 @@ __all__ = [
     "TicketModel",
     "TicketDocumentModel",
     "BankTransactionModel",
+    "BancoModel",
+    "CuentaBancariaModel",
     "ReconciliationModel",
     "AccountingMappingModel",
     "UserModel",

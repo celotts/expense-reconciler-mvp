@@ -277,11 +277,65 @@ export function Card({ children, className = '', ...props }: React.HTMLAttribute
 // Table
 type FilaTabla = Record<string, React.ReactNode>;
 
-export function Table<T extends object>({ columns, data, keyField, onRowClick, className = '' }: {
-  columns: { key: string; header: string; render?: (item: T) => React.ReactNode }[];
+/** Tamano de pagina de TODAS las tablas.
+ *
+ *  Diez filas es el minimo que pedimos: una tabla de 500 tickets se leia en un
+ *  solo bloque y el navegador pintaba 500 `<tr>` antes de que la persona pudiera
+ *  leer la primera. El numero vive aqui y no en cada pantalla para que dos
+ *  tablas no defendan paginas distintas con el mismo conjunto de datos.
+ */
+export const POR_PAGINA = 10;
+
+/** Controles de pagina para una tabla.
+ *
+ *  `total` lo da el servidor, no `data.length`: si se contara lo que vino en la
+ *  pagina, una tabla con 200 filas diria "1 de 1" y no habria forma de llegar a
+ *  las otras 190. Las pantallas que ya traen `total` del backend lo pasan; las
+ *  que no, toman el largo de la pagina y muestran una sola pagina.
+ */
+export function Paginacion({ pagina, porPagina = POR_PAGINA, total, onCambiar, etiqueta = 'registros' }: {
+  pagina: number; porPagina?: number; total: number; onCambiar: (p: number) => void; etiqueta?: string;
+}) {
+  const paginas = Math.ceil(total / porPagina);
+  if (paginas <= 1) return null;
+  return (
+    <div className="flex items-center justify-between mt-3 text-sm">
+      <span className="text-gray-500">
+        Página {pagina + 1} de {paginas} · {total} {etiqueta}
+      </span>
+      <div className="flex gap-2">
+        <Button variant="secondary" size="sm" disabled={pagina === 0} onClick={() => onCambiar(pagina - 1)}>
+          Anterior
+        </Button>
+        <Button variant="secondary" size="sm" disabled={pagina >= paginas - 1} onClick={() => onCambiar(pagina + 1)}>
+          Siguiente
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Columna y sentido de una tabla ordenada EN EL SERVIDOR.
+ *
+ *  La direccion alterna en cada clic. El campo viaja en la URL y se aplica antes
+ *  del `OFFSET`, asi que la pagina 2 sigue el mismo criterio que la 1.
+ */
+export type OrdenTabla = { campo: string; direccion: 'asc' | 'desc' };
+
+export function alternarOrden(actual: OrdenTabla | undefined, campo: string): OrdenTabla {
+  return {
+    campo,
+    direccion: actual?.campo === campo && actual.direccion === 'asc' ? 'desc' : 'asc',
+  };
+}
+
+export function Table<T extends object>({ columns, data, keyField, onRowClick, orden, onOrden, className = '' }: {
+  columns: { key: string; header: string; render?: (item: T) => React.ReactNode; ordenable?: boolean }[];
   data: T[];
   keyField: string;
   onRowClick?: (item: T) => void;
+  orden?: OrdenTabla;
+  onOrden?: (campo: string) => void;
   className?: string;
 }) {
   // La tabla es generica para que quien la usa conserve el tipo de cada fila,
@@ -292,11 +346,24 @@ export function Table<T extends object>({ columns, data, keyField, onRowClick, c
   return (
     <div className={`overflow-x-auto ${className}`}>
       <table className="w-full">
-        <thead className="bg-gray-50">
+        <thead className="bg-slate-100 border-b border-slate-200">
           <tr>
             {columns.map(col => (
-              <th key={col.key} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                {col.header}
+              <th key={col.key} className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                {col.ordenable && onOrden ? (
+                  <button
+                    type="button"
+                    onClick={() => onOrden(col.key)}
+                    title={`Ordenar por ${col.header}`}
+                    aria-label={`Ordenar por ${col.header}`}
+                    className="inline-flex items-center gap-1 text-slate-700 hover:text-blue-700"
+                  >
+                    {col.header}
+                    <span aria-hidden>
+                      {orden?.campo === col.key ? (orden.direccion === 'asc' ? '↑' : '↓') : '↕'}
+                    </span>
+                  </button>
+                ) : col.header}
               </th>
             ))}
           </tr>

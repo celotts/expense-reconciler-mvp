@@ -133,6 +133,9 @@ export interface Ticket {
   ieps_amount: string | null;
   expense_date: string;
   category: string | null;
+  /** La cuenta del catalogo por empresa. `category` es solo su etiqueta copiada;
+   *  clasificar de verdad significa escribir este ID, no texto libre. */
+  tipo_gasto_id: string | null;
   raw_text: string | null;
   /** Las lineas del comprobante, crudas. `null` NO es lo mismo que `[]`: `null`
    *  es "el lector no produjo lineas" (la ruta OCR no las extrae) y `[]` es
@@ -481,6 +484,8 @@ export interface TicketCreate {
   tax_amount?: string;
   expense_date: string;
   category?: string;
+  /** La cuenta elegida del catalogo. El texto `category` se deriva en el server. */
+  tipo_gasto_id?: string | null;
   raw_text?: string;
 }
 
@@ -498,6 +503,7 @@ export interface TicketUpdate {
   tax_amount?: string;
   expense_date?: string;
   category?: string;
+  tipo_gasto_id?: string | null;
   raw_text?: string;
   /** El subtotal entra en la correccion: sin el, `subtotal + IVA == total` no
    *  se puede comprobar despues de corregir el total a mano. */
@@ -543,6 +549,106 @@ export interface BankTransactionRow {
   amount: string;
   description: string;
   reference: string | null;
+}
+
+/** Banco del catalogo global. Solo el nombre y los alias son publicos. */
+export interface Banco {
+  id: string;
+  nombre: string;
+  alias: string;
+  activo: boolean;
+  created_at: string;
+}
+
+export interface BancoCreate {
+  nombre: string;
+  alias?: string;
+}
+
+/** Cuenta de la empresa: el servidor NUNCA devuelve numero ni CLABE completos. */
+export interface CuentaBancaria {
+  id: string;
+  company_id: string;
+  banco_id: string;
+  banco_nombre: string | null;
+  alias: string;
+  numero_cuenta_masked: string | null;
+  ultimos4: string;
+  clabe_masked: string | null;
+  activa: boolean;
+  created_at: string;
+}
+
+export interface CuentaCreate {
+  banco_id: string;
+  alias: string;
+  numero_cuenta: string;
+  clabe?: string;
+}
+
+export interface FilaPropuesta {
+  indice: number;
+  transaction_date: string;
+  amount: string;
+  description: string;
+  reference: string | null;
+  saldo: string | null;
+  confianza: string;
+  motivos: string[];
+  requiere_revision: boolean;
+}
+
+export interface CandidatoCuenta {
+  cuenta_id: string;
+  banco_id: string;
+  banco_nombre: string;
+  cuenta_numero_masked: string | null;
+  clabe_masked: string | null;
+  ultimos4: string;
+  coincidencia: string;
+  motivos: string[];
+}
+
+export interface EstadoCuentaPreview {
+  preview_token: string;
+  candidatos: CandidatoCuenta[];
+  cuenta_id: string;
+  banco_id: string;
+  banco_nombre: string;
+  cuenta_numero_masked: string | null;
+  clabe_masked: string | null;
+  ultimos4: string;
+  coincidencia: string;
+  requiere_confirmacion_cuenta: boolean;
+  seleccion_requerida: boolean;
+  banco_detectado: string | null;
+  cuenta_detectada: string | null;
+  documento_sha256: string;
+  fuente: string;
+  filas: FilaPropuesta[];
+}
+
+export interface FilaConfirmada {
+  indice: number;
+  transaction_date: string;
+  amount: string;
+  description: string;
+  reference: string | null;
+}
+
+export interface ConfirmarEstadoCuentaRequest {
+  preview_token: string;
+  cuenta_confirmada: boolean;
+  filas: FilaConfirmada[];
+}
+
+export interface ConfirmarEstadoCuentaResponse {
+  creadas: number;
+  omitidas_duplicadas: number;
+  cuenta_id: string;
+  banco_nombre: string;
+  documento_sha256: string;
+  revisada_por: string;
 }
 
 export interface TicketExtractionResult {

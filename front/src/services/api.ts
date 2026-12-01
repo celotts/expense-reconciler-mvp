@@ -5,6 +5,8 @@ import type {
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   ReporteExactitud,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate,
+  EstadoCuentaPreview, ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
   Reconciliation, ReconciliationRunRequest, ReconciliationRunResponse,
   AccountingMapping, AccountingMappingCreate,
@@ -111,7 +113,7 @@ function cabeceraDeAutorizacion(): Record<string, string> {
  *  `fetch` suelto en el login se saltaria las dos cosas, y un 401 ahi se
  *  leeria como credenciales malas, que es la unica mentira que este flujo no
  *  debe contar. */
-export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<T> {
+async function peticion<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<{ datos: T; cabeceras: Headers }> {
   const { sinToken, contrasenaActual, sinAviso401, ...resto } = options;
 
   // Un `FormData` NO lleva `Content-Type`. El navegador tiene que ponerlo
@@ -202,10 +204,33 @@ export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = 
   }
 
   if (response.status === 204) {
-    return undefined as T;
+    return { datos: undefined as T, cabeceras: response.headers };
   }
 
-  return response.json();
+  return { datos: await response.json() as T, cabeceras: response.headers };
+}
+
+/** `fetchApi` con el counter del servidor al lado.
+ *
+ *  El total NO se cuenta aqui: se lee de `X-Total-Count`, que el backend calcula
+ *  con los MISMOS filtros que la consulta paginada. Contar lo que vino en la
+ *  pagina daria "1 de 1" aunque hubiera 200 filas, y es exactamente el fallo
+ *  que la paginacion viene a corregir. Si un endpoint todavia no manda el
+ *  header, se usa el largo de la pagina como total honesto: al menos no miente
+ *  diciendo que hay mas paginas de las que se pueden recorrer.
+ */
+export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<T> {
+  const { datos } = await peticion<T>(endpoint, options);
+  return datos;
+}
+
+export async function fetchPagina<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<{ items: T[]; total: number }> {
+  const { datos, cabeceras } = await peticion<T[]>(endpoint, options);
+  const delServidor = Number(cabeceras.get('X-Total-Count'));
+  return {
+    items: datos,
+    total: cabeceras.has('X-Total-Count') && Number.isFinite(delServidor) ? delServidor : datos.length,
+  };
 }
 
 /** El comprobante original de un ticket, como Blob.
@@ -402,7 +427,11 @@ export const ticketsApi = {
       sinCategoria?: boolean;
       conCategoria?: boolean;
       categoria?: string;
+      /** Filas a saltar. El total lo da el servidor en `X-Total-Count`. */
+      skip?: number;
       limit?: number;
+      /** Orden de la tabla, aplicado en el servidor antes de paginar. */
+      orden?: { campo: string; direccion: 'asc' | 'desc' };
     },
   ) => {
     const params = new URLSearchParams();
@@ -412,9 +441,14 @@ export const ticketsApi = {
     if (filters?.sinCategoria) params.append('sin_categoria', 'true');
     if (filters?.conCategoria) params.append('con_categoria', 'true');
     if (filters?.categoria) params.append('categoria', filters.categoria);
+    if (filters?.skip) params.append('skip', String(filters.skip));
     if (filters?.limit) params.append('limit', String(filters.limit));
+    if (filters?.orden) {
+      params.append('ordenar_por', filters.orden.campo);
+      params.append('direccion', filters.orden.direccion);
+    }
     const qs = params.toString();
-    return fetchApi<Ticket[]>(`/tickets/${qs ? `?${qs}` : ''}`);
+    return fetchPagina<Ticket>(`/tickets/${qs ? `?${qs}` : ''}`);
   },
   get: (id: string) => fetchApi<Ticket>(`/tickets/${id}`),
   create: (data: TicketCreate) => fetchApi<Ticket>('/tickets/', {
@@ -668,9 +702,23 @@ export const ticketsApi = {
 
 // Bank Transactions API
 export const bankTransactionsApi = {
-  list: (companyId?: string) => {
-    const params = companyId ? `?company_id=${companyId}` : '';
-    return fetchApi<BankTransaction[]>(`/bank-transactions/${params}`);
+  list: (
+    companyId?: string,
+    pagina?: { skip: number; limit: number },
+    orden?: { campo: string; direccion: 'asc' | 'desc' },
+  ) => {
+    const q = new URLSearchParams();
+    if (companyId) q.append('company_id', companyId);
+    if (pagina) {
+      q.append('skip', String(pagina.skip));
+      q.append('limit', String(pagina.limit));
+    }
+    if (orden) {
+      q.append('ordenar_por', orden.campo);
+      q.append('direccion', orden.direccion);
+    }
+    const params = q.toString();
+    return fetchPagina<BankTransaction>(`/bank-transactions/${params ? `?${params}` : ''}`);
   },
   create: (data: BankTransactionCreate) => fetchApi<BankTransaction>('/bank-transactions/', {
     method: 'POST',
@@ -728,6 +776,57 @@ export const bankTransactionsApi = {
       body: formData,
     });
   },
+};
+
+// Catalogo de bancos y cuentas de la empresa.
+// La empresa activa la inyecta `fetchApi` en X-Company-ID; no se manda en el
+// cuerpo ni en la query, igual que en el resto de pantallas.
+export const bancosApi = {
+  listar: (incluirInactivos = false) =>
+    fetchApi<Banco[]>(`/bancos/?${incluirInactivos ? 'incluir_inactivos=true' : ''}`),
+  crear: (datos: BancoCreate) => fetchApi<Banco>('/bancos/', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  desactivar: (id: string) => fetchApi<Banco>(`/bancos/${id}/desactivar`, {
+    method: 'POST',
+  }),
+  cuentas: (incluirInactivas = false) =>
+    fetchApi<CuentaBancaria[]>(`/bancos/cuentas${incluirInactivas ? '?incluir_inactivas=true' : ''}`),
+  crearCuenta: (datos: CuentaCreate) => fetchApi<CuentaBancaria>('/bancos/cuentas', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  desactivarCuenta: (id: string) => fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}/desactivar`, {
+    method: 'POST',
+  }),
+};
+
+// Lectura de estados de cuenta: preview (sin escribir) y confirmacion firmada.
+export const estadosCuentaApi = {
+  preview: (
+    file: File,
+    opciones: {
+      cuenta_id?: string;
+      decimal_separator?: string;
+      thousands_separator?: string;
+    } = {},
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    Object.entries(opciones).forEach(([clave, valor]) => {
+      if (valor) formData.append(clave, valor);
+    });
+    return fetchApi<EstadoCuentaPreview>('/estados-cuenta/preview', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  confirmar: (datos: ConfirmarEstadoCuentaRequest) =>
+    fetchApi<ConfirmarEstadoCuentaResponse>('/estados-cuenta/confirmar', {
+      method: 'POST',
+      body: JSON.stringify(datos),
+    }),
 };
 
 // Reconciliations API
@@ -868,6 +967,9 @@ export type {
   Ticket, TicketCreate, TicketUpdate, TicketReviewQueue, TicketReviewRequest,
   LineaTicketUpdate,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate,
+  FilaPropuesta, CandidatoCuenta, EstadoCuentaPreview, FilaConfirmada,
+  ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   SpotCheckField, ExactitudPorOrigen, ReporteExactitud, Veredicto,

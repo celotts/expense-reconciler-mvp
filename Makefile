@@ -1,5 +1,5 @@
 .PHONY: build up up-force down logs ps stats disk clean prune insomnia insomnia-check \
-        verificar-defensas \
+        env-check env-init verificar-defensas \
         migrar migrar-list migrar-estado up-dev up-qa up-prod up_dev up_qa
 
 # Forzar el socket correcto de Docker en macOS si Docker Desktop lo requiere
@@ -9,8 +9,18 @@ export DOCKER_HOST ?= unix://$(HOME)/.docker/run/docker.sock
 ENV ?= prod
 COMPOSE_FILES := -f docker-compose.yml
 # Compose no interpola desde `env_file:`, solo desde `--env-file`. Cada receta
-# que parsea el proyecto lleva los dos; las variables exportadas en el shell
-# ganan sobre los archivos (unsetearlas antes de `make up` si estan definidas).
+# que parsea el proyecto lleva los dos.
+#
+# `unexport` es lo que hace que esos archivos GANEN al shell. Compose resuelve
+# `${POSTGRES_PASSWORD:?...}` primero desde el entorno del proceso: si el shell
+# exporta una clave distinta de `.env.local`, Postgres nace con la del archivo
+# (`env_file:`) y `migraciones` intenta entrar con la del shell -> `password
+# authentication failed`. MEDIDO el 2026-11-29 en `make up`: exit 2 antes de
+# crear la API. `env -u ... make up` arreglaba una corrida y no el proyecto.
+# Las tres se quitan juntas: `password_inicial` es el alias que compose inyecta,
+# y `SECRET_KEY` es el otro secreto que no debe venir del entorno del shell.
+unexport SECRET_KEY POSTGRES_PASSWORD password_inicial
+
 ifeq ($(ENV),dev)
 COMPOSE_FILES += -f docker-compose.dev.yml
 else ifeq ($(ENV),qa)
@@ -108,6 +118,16 @@ insomnia:
 # anades una ruta y te quieres acordar de que hay que regenerar.
 insomnia-check:
 	python3 scripts/generar_insomnia.py --check
+
+# `.env.example` es la plantilla COMPLETA. `env-check` solo lee: no borra ni
+# sobrescribe .env ni .env.local. `env-init` crea archivos ausentes con open("x"):
+# si ya existen, los deja intactos. Es la forma de estandarizar sin perder
+# configuracion local ni secretos.
+env-check:
+	python3 scripts/verificar_env.py
+
+env-init:
+	python3 scripts/verificar_env.py --init
 
 # Todas las defensas por mutacion. El orquestador descubre los scripts por
 # nombre: anadir uno nuevo no pide tocar esta receta ni el CI. Secuencial porque

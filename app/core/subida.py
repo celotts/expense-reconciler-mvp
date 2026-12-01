@@ -120,3 +120,8 @@ async def leer_ticket(file: UploadFile, nombre: str = "") -> bytes:
 async def leer_csv_bancario(file: UploadFile, nombre: str = "") -> bytes:
     """Extracto o movements de banco en CSV."""
     return await leer_con_limite(file, CSV_MAX_BYTES, nombre or "del CSV")
+
+
+async def leer_estado_de_cuenta(file: UploadFile, nombre: str = "") -> bytes:
+    """Estado de cuenta en PDF o imagen. Mismo techo que un CSV grande."""
+    return await leer_con_limite(file, CSV_MAX_BYTES, nombre or "del estado de cuenta")

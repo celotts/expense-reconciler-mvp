@@ -23,7 +23,8 @@ export type Page =
   | 'cierre'
   | 'cajachica'
   | 'auditoria'
-  | 'mantenimiento';
+  | 'mantenimiento'
+  | 'categorias';
 
 /** Un filtro que la pantalla de destino puede recibir.
  *

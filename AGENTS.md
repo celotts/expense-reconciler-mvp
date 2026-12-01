@@ -380,8 +380,8 @@ y solo la ofrece `owner`/`admin` de la empresa activa. La etiqueta del rol del p
 lateral sigue siendo la existente (`Rol en esta empresa: ${rol}`): no se creó otra.
 
 `front/src/permisos.ts` es la única matriz `Page` × rol. `ORDEN_PAGINAS` sigue el flujo
-Inicio → Escáner → Tickets → Cola → Muestreo → Banco → Conciliación → Caja chica → Cierre →
-Empresas → Auditoría → **Mantenimiento**. `App.tsx` filtra el menú con `paginasPermitidas(rol)`
+Inicio → Escáner → Tickets → Categorías → Cola → Muestreo → Banco → Conciliación → Caja chica →
+Cierre → Empresas → Auditoría → **Mantenimiento**. `App.tsx` filtra el menú con `paginasPermitidas(rol)`
 y la guardia de ruta alcanza también el hash escrito a mano; no hay un `rolPuedeCaja` suelto.
 `accountant` no ve Mantenimiento ni Caja chica; `operator` ve Inicio, Escáner, Tickets y su
 Caja chica. El menú es una comodidad: la autoridad la vuelve a leer el servidor en cada
@@ -1988,6 +1988,40 @@ de empresa también sale con `accion="OMITIDO"` y no es una copia.
 
 ---
 
+## Paginación, orden y catálogo de cuentas (2026-11-28)
+
+Diez filas por petición. `POR_PAGINA` vive en `front/src/components/ui.tsx` y lo usa la paginación compartida; el front pide siempre `skip=pagina*10&limit=10` y lee el total de `X-Total-Count`. El total lo calcula el servidor con **la misma cláusula WHERE** que la consulta paginada: contar lo que vino en la página diría «1 de 1» aunque hubiera 200 filas. `app/main.py` expone el header, o el navegador lo descarta.
+
+El orden **no se hace en el navegador**: ordenar la página actual deja el resto en otro orden. La columna y la dirección viajan en la URL y `app/core/orden.py` las resuelve con un mapa explícito por endpoint, antes de `OFFSET/LIMIT`. Una columna o dirección desconocida da **422**, no se pega al SQL. Hoy cubre `GET /tickets/`, `GET /tipos-gasto` y `GET /bank-transactions/`; las demás tablas siguen con su contrato anterior y no deben anunciarse como paginadas hasta tener el mismo par.
+
+`Categorias.tsx` es el mantenedor del catálogo `tipos_gasto` y solo lo ofrecen `owner`/`admin`. `POST`/`PATCH` del catálogo cuentan como `ADMINISTRAR` en la guardia (`app/core/deps.py`): un `operator` puede crear tickets y elegir una cuenta, pero no inventar la clasificación. Asignar una cuenta a un ticket sigue siendo `EDITAR`.
+
+`tickets.tipo_gasto_id` es la verdad; `tickets.category` es la etiqueta copiada que leen los reportes viejos. En alta y `PATCH` el router resuelve el ID **dentro de la empresa activa**, exige que esté activo y escribe `category = tipo.clave`. Mandar `null` desclasifica y limpia la etiqueta; mandar texto inventado o un ID ajeno no puede contradecir la fila. El buscador del desplegable filtra por `nombre`/`clave` en la BD (`q`) en vez de traer el catálogo entero al navegador, y la opción ya asignada se conserva aunque no aparezca en esa búsqueda.
+
+Los encabezados de `Table` son `bg-slate-100` con borde y texto `slate-700`: suficiente contraste para distinguirlos del cuerpo sin el bloque oscuro que rompía la paleta.
+
+Verificación: `tests/integration/test_paginacion_tickets.py` (6), `tests/integration/test_tipos_gasto_api.py` (19), `npm run build`, `npm run verify` y `make insomnia-check` (122 peticiones, 20 carpetas). Suite completa: **2112 passed, 1 skipped**.
+
+---
+
+## Estados de cuenta: catálogo, preview firmado y firma humana
+
+Los movimientos bancarios ya no se importan como texto suelto. `bancos` es global (nombre único + alias) y `cuentas_bancarias` es por empresa, con baja lógica; la lectura vive en `app/services/estado_cuenta_service.py` y los endpoints en `app/api/estados_cuenta.py` y `app/api/bancos.py`, ambos con `empresa_activa` a nivel de router.
+
+**Antes de parsear se responde quién emite el estado y de qué cuenta es.** Banco no registrado/inactivo, varios bancos en la cabecera, o cuenta ajena al banco/empresa → `400` y ninguna fila escrita. El banco se mira solo en `CABECERA_LINEAS`: un concepto que diga `BBVA` en la fila 200 no identifica el documento. Los dígitos se comparan por línea y con bordes, para que los 10 dígitos de una cuenta dentro de un folio de 20 no sean coincidencia fuerte.
+
+**El servidor propone; la persona elige y firma.** Coincidencia fuerte es número completo o CLABE; débil es últimos 4. Con varios candidatos el preview devuelve el primero con `seleccion_requerida=true`; elegir otro vuelve a pedir preview con `cuenta_id` y se firma un token nuevo. `POST /confirmar` **no acepta `cuenta_id`**: cuenta, fuente, confianza, hash e índices salen del preview token HMAC (30 min) atado a la empresa. Últimos 4 exige `cuenta_confirmada=true`. Una fila corregida pierde `confianza` y lleva `revisada_por` del token.
+
+**Minimización.** El PDF se lee local (`pdfplumber`/Tesseract, sin IA remota); ni la respuesta ni el catálogo devuelven número completo ni CLABE, solo máscaras; no se devuelve `raw_text`. La pantalla `BankTransactions.tsx` muestra los candidatos, permite excluir filas marcadas para revisión y corregir fecha/importe/concepto/referencia antes de confirmar. No hay saldo bancario: el cruce sigue siendo por monto y fecha.
+
+Verificación: `tests/unit/test_estado_cuenta.py` (19), `tests/integration/test_estados_cuenta_api.py` (18), `npm run build`, `npm run verify` y `make insomnia-check`. La colección se regeneró: **132 peticiones en 22 carpetas** (dos nuevas: Bancos y cuentas, Estados de cuenta); las rutas nuevas no piden `X-Contrasena-Actual`, así que `RUTAS_CON_CONTRASENA` no cambió. La restricción única de cuenta está en el modelo **y** en `init.sql`/migración: sin ella SQLite aceptaba duplicados que Postgres rechaza.
+
+**MEDIDO el 2026-11-29: registrar una cuenta daba 422 y no se veía por qué.** El `<select>` de banco no tenía opción vacía: el estado arrancaba en `''`, el navegador mostraba el primer banco como elegido y el formulario se enviaba con `banco_id=''` — `uuid_parsing`, longitud 0. Y el `catch` pintaba el mensaje en el banner de la página, **detrás del overlay `z-50` del modal**: el operador veía el modal sin cambio y la consola sola. Dos defensas, porque una no basta: (1) opción vacía `Seleccione un banco` **antes** de los bancos, con `required` en el `<select>`; (2) `validarCuenta()` dice los cuatro 422 del schema antes de gastar la petición, y `AvisoErrorDelModal` pinta el error **dentro** del formulario. El servidor sigue siendo la autoridad: el front solo evita un viaje que ya sabe que va a fallar. Verificación: `npm run verify:bancos` (17 comprobaciones sobre el HTML del formulario real, no sobre el retorno de una función) y `scripts/verify_mantenedor_bancos_mutations.py` (4 mutaciones, las 4 mueren — la de `required` sobrevivió hasta que se miró solo el fragmento del `<select>`, porque los `Input` también llevan `required`).
+
+**MEDIDO el 2026-11-29 con `Estado de cuenta (3).pdf` de descargas.** El `400` decía que no reconocía al banco aunque el papel sí es Banamex: `MiCuenta` en la línea 5 y `Banamex` en la **36**, y la ventana vieja miraba solo 30. El emisor se lee ahora en `BANCO_CABECERA_LINEAS = 50` (`cabecera_para_banco`); la cuenta sigue en `CABECERA_LINEAS = 30`, porque un precio suelto `5,634` en la letra pequeña no puede volverse últimos 4. El error pasó a la pregunta correcta: el documento nombra la cuenta terminada en `8849` (CLABE `8496`) y la registrada termina en `5634` — hay que registrar esa cuenta antes de leer el estado. Verificación: `scripts/verify_estado_cuenta_mutations.py` (3 mutaciones, las 3 mueren).
+
+---
+
 ## Reglas que NO se rompen
 
 Cada una tiene test que muere si la quitas. Están aquí por una razón concreta, no por
@@ -2608,6 +2642,24 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
   defender los secretos: ahora son dos archivos separados. Defiéndelo como "`.env` no lleva
   valores de `SECRET_KEY`, `POSTGRES_PASSWORD` ni `password_inicial`, y `.env.local` no lleva
   configuración".
+
+  **`.env.example` es la plantilla COMPLETA (57 claves) y la puerta es de solo lectura.**
+  Estandarizar no puede significar copiar la plantilla sobre los archivos locales: eso borraría
+  la configuración de la máquina (`OLLAMA_BASE_URL`, `TICKETS_SCAN_RESET_HABILITADO`, las rutas)
+  y los secretos. Los tres secretos se **nombran** en la plantilla como comentario sin valor;
+  el valor real solo vive en `.env.local`. El inventario no se escribe a mano: `scripts/verificar_env.py`
+  lo deriva de los campos de `Settings`, de las `${VAR}` / `$$VAR` de Compose y de las claves que
+  el código lee con `os.getenv` (`email`, `password_inicial`, `AGENT_OLLAMA_MODEL`). Lee el
+  fuente de `config.py` en vez de importarlo para correr con cualquier `python3`, sin
+  `pydantic-settings`. `make env-check` solo lee y reporta missing, duplicados, secretos mal
+  puestos y `DATABASE_URL` con contraseña; `make env-init` crea archivos ausentes con
+  `open("x")` y `chmod 600` —si ya existen, dice `ya existe; no tocado`. Ninguna de las dos
+  recetas borra ni sobrescribe. `env-check` responde también **quién levanta los contenedores**,
+  y lo comprueba en las recetas y en `env_file:` de Compose, no en un comentario: `.env.example`
+  no lo lee nadie; `.env` y `.env.local` van juntos en los dos `--env-file` (interpolan `${...}`)
+  y en `env_file:` (inyectan variables al contenedor). Quitar cualquiera de las dos mitades es
+  error, no preferencia. Verificación: `tests/unit/test_verificar_env.py` (15), incluido el test
+  de que `revisar()` no cambia los bytes de `.env` ni de `.env.local`.
 
 - **El puerto de Ollama publicado es 11435.** En esta máquina hay un Ollama nativo en
   `127.0.0.1:11434` y publicar el mismo puerto en loopback no arranca. La app habla con

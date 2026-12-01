@@ -1,12 +1,13 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.subida import leer_csv_bancario
 from app.core.database import get_db
 from app.core.deps import EmpresaVisible
+from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.models.bank_transaction import BankTransactionModel
 from app.models.company import CompanyModel
 from app.schemas.bank_transaction import (
@@ -187,10 +188,13 @@ async def import_bank_csv_and_create(
 
 @router.get("/", response_model=list[BankTransactionResponse])
 async def list_bank_transactions(
+    response: Response,
     empresa: EmpresaVisible,
     company_id: UUID | None = None,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    ordenar_por: str | None = Query(None, description="Columna permitida para ORDER BY"),
+    direccion: str = Query("asc", pattern="^(asc|desc)$"),
     db: AsyncSession = Depends(get_db),
 ) -> list[BankTransactionModel]:
     """List bank transactions with optional company filter.
@@ -202,7 +206,30 @@ async def list_bank_transactions(
     query = select(BankTransactionModel)
     if company_id:
         query = query.where(BankTransactionModel.company_id == company_id)
-    query = query.offset(skip).limit(limit).order_by(BankTransactionModel.transaction_date.desc())
+    # El total sale de la misma consulta filtrada, antes de paginar: empresa y
+    # cualquier filtro nuevo cuentan en las dos mitades sin dos listas que
+    # puedan divergir.
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    response.headers["X-Total-Count"] = str(total or 0)
+
+    try:
+        expresion = expresion_de_orden(
+            {
+                "transaction_date": BankTransactionModel.transaction_date,
+                "description": BankTransactionModel.description,
+                "amount": BankTransactionModel.amount,
+                "is_reconciled": BankTransactionModel.is_reconciled,
+            },
+            ordenar_por,
+            direccion,
+        )
+    except OrdenInvalido as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    query = query.order_by(
+        expresion if expresion is not None else BankTransactionModel.transaction_date.desc()
+    ).offset(skip).limit(limit)
     result = await db.execute(query)
     return list(result.scalars().all())
 

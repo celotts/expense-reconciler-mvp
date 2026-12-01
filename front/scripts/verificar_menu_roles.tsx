@@ -35,8 +35,10 @@ function mismoContenido(a: readonly string[], b: readonly string[]): boolean {
 
 console.log('Menu ordenado por flujo de trabajo y visibilidad por rol de empresa:');
 
+// `categorias` entra despues de tickets: es el catalogo que se elige al
+// clasificar, no una pantalla de consulta y no un paso posterior a la cola.
 const ordenEsperado = [
-  'dashboard', 'scan', 'tickets', 'review', 'spotcheck',
+  'dashboard', 'scan', 'tickets', 'categorias', 'review', 'spotcheck',
   'bank', 'reconciliations', 'cajachica', 'cierre', 'companies', 'auditoria', 'mantenimiento',
 ];
 comprobar(
@@ -123,7 +125,7 @@ const etiquetas = [...bloqueNav.matchAll(/label: '([^']+)'/g)].map((m) => m[1]);
 comprobar(
   'la lista pintada esta en el mismo orden que la matriz',
   mismoContenido(etiquetas, [
-    'Inicio', 'Escáner', 'Tickets', 'Cola de revisión', 'Muestreo',
+    'Inicio', 'Escáner', 'Tickets', 'Categorías', 'Cola de revisión', 'Muestreo',
     'Banco', 'Conciliación', 'Caja chica', 'Cierre mensual', 'Empresas', 'Auditoría', 'Mantenimiento',
   ]),
   etiquetas.join(','),

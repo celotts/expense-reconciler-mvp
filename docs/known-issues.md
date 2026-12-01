@@ -3322,6 +3322,43 @@ mueren: quitar la pasada de marca, exigir la B, aceptar `PANA C` y aceptar
 
 ---
 
+## Las tablas traían 100 filas y el catálogo no tenía mantenedor
+
+MEDIDO 2026-11-28. `GET /tickets/` devolvía hasta 100 filas en una sola petición y el front ordenaba la página que ya tenía en memoria: con 200 tickets la persona veía tres filas ordenadas y creía que la tabla entera lo estaba. `tickets.category` era texto libre y el catálogo `tipos_gasto` existía en la BD sin pantalla: se podía escribir «Alimentos» en un ticket y en otro «ALIMENTOS» sin que nada los uniera.
+
+Lo que quedó:
+
+- `POR_PAGINA = 10` y `fetchPagina()` en el front; el total sale de `X-Total-Count` y se cuenta en el servidor con la misma cláusula WHERE. `app/main.py` expone ese header; sin él el navegador lo descarta y la tabla solo ve su propia página.
+- `app/core/orden.py`: columna y dirección por URL, allowlist explícita por endpoint, `ORDER BY` antes de `OFFSET/LIMIT`. Campo desconocido → 422. Cubre tickets, tipos de gasto y movimientos bancarios; las otras tablas siguen sin el contrato común y no se cuentan como paginadas.
+- `Categorias.tsx`: mantenedor paginado y ordenable de `tipos_gasto`. Escribir el catálogo exige `ADMINISTRAR`; asignar una cuenta a un ticket sigue siendo `EDITAR`. El buscador va a la BD (`q`) y no trae el catálogo entero al desplegable.
+- `tickets.tipo_gasto_id` es la verdad y `category` la etiqueta copiada (`tipo.clave`). Alta y `PATCH` resuelven el ID dentro de la empresa activa, validan que esté activo y `null` desclasifica. Un ID ajeno o una cuenta dada de baja da 422 sin tocar el ticket.
+
+El header de tabla se probó oscuro (`slate-800`) y después solo claro; el que quedó es `slate-100` con borde y texto oscuro, que separa sin romper la paleta.
+
+Verificación: `tests/integration/test_paginacion_tickets.py` (6), `tests/integration/test_tipos_gasto_api.py` (19), `npm run build`, `npm run verify`, `make insomnia-check` y la suite completa (**2112 passed, 1 skipped**). El generador de Insomnia se regeneró: el contrato cambió, el artefacto es generado.
+
+---
+
+## Estados de cuenta: el banco se identifica antes de leer una sola fila
+
+Antes el banco era texto libre en el CSV y `bank_transactions` no sabía de qué cuenta venía ni quién revisó la lectura. Ahora hay catálogo en BD (`bancos` global, `cuentas_bancarias` por empresa) y dos endpoints: `POST /estados-cuenta/preview` y `POST /estados-cuenta/confirmar`.
+
+- **Banco registrado y cuenta de la empresa son condición de lectura.** Si el banco no está registrado, está dado de baja, hay varios bancos posibles en la cabecera o el documento no nombra una cuenta registrada de ese banco: `400` y cero movimientos escritos. No se publica un aviso y se importa igual.
+- **El banco se decide con la cabecera**, no con el texto completo: un concepto `PAGO BBVA` en la fila 200 no convierte un estado de otro banco en BBVA. Hay **dos ventanas**: `BANCO_CABECERA_LINEAS = 50` para el emisor y `CABECERA_LINEAS = 30` para la cuenta. No se puede usar una sola: ampliar la de la cuenta dejaría que un precio suelto de la letra pequeña (`5,634`) se tomara como últimos 4.
+- **Un número completo no puede aparecer dentro de un folio más largo.** Los dígitos se comparan por línea (`digitos_de_documento`), con bordes `(?<!\d)...(?!\d)`. Concatenar todas las líneas pegaba el número de cuenta a la fecha siguiente y destruía el borde.
+- **El servidor propone la cuenta; el navegador no la elige libremente.** Coincidencia fuerte = número completo o CLABE; débil = últimos 4. Con varios candidatos el preview propone el primero y marca `seleccion_requerida`; elegir otro vuelve a pedir el preview con `cuenta_id` y el servidor firma un token nuevo. La **confirmación no acepta `cuenta_id`**: sale del token.
+- **Últimos 4 exige firma humana** (`cuenta_confirmada=true`). Una coincidencia débil no autoriza la importación por sí sola.
+- **Preview firmado HMAC** con `SECRET_KEY`, atado a empresa, cuenta, coincidencia, `documento_sha256`, fuente e índices de fila. Caduca en 30 minutos. `fuente` y `confianza` viajan en el token; una fila corregida guarda `confianza=None` y `revisada_por` del token.
+- **El PDF se lee localmente**: `pdfplumber` o Tesseract, sin proveedor de IA. No se devuelve `raw_text`; la respuesta trae solo máscaras de cuenta y CLABE. El listado de cuentas tampoco las devuelve completas.
+- **Deduplicación por huella** `(empresa, fecha, concepto, importe, referencia, cuenta)` y restricción única `ux_cuentas_empresa_banco_numero` en modelo, migración e `init.sql`. Sin la restricción en el modelo, la suite sobre SQLite aceptaba cuentas duplicadas que Postgres rechaza.
+- **Sin control de saldo bancario**: `bank_transactions` sigue siendo contrapartida de conciliación por monto + fecha. El `saldo` impreso solo se muestra en el preview.
+
+Verificación: `tests/unit/test_estado_cuenta.py`, `tests/integration/test_estados_cuenta_api.py` (banco no registrado/inactivo, banco en concepto, dos bancos, cuenta de otro banco, desempate, firma, dedup, enmascaramiento y permisos), `npm run build`. La pantalla `BankTransactions.tsx` tiene mantenedor de bancos/cuentas y revisión de filas con inclusión/exclusión y corrección antes de confirmar.
+
+**MEDIDO el 2026-11-29 con `Estado de cuenta (3).pdf` de descargas.** El `400` decía «No se reconoce ... un banco registrado», aunque el documento sí es Banamex: imprime `MiCuenta` en la línea 5 y `Banamex` en la **36**, y la ventana vieja miraba solo 30 líneas. Con `BANCO_CABECERA_LINEAS = 50` el servidor ya nombra al banco y el mensaje pasa a la pregunta correcta: el documento no nombra la cuenta registrada (terminada en `5634`); la cuenta del papel termina en `8849` y su CLABE en `8496`. Se mantuvo la ventana de cuenta en 30 y se probó que un `5,634` en la línea 36 no inventa un candidato. `scripts/verify_estado_cuenta_mutations.py`: 3 mutaciones, las 3 mueren.
+
+---
+
 ## Arreglados en el pasado (no reabrir)
 - **El trigger de stock negativo contaba con el signo equivocado**, y la defensa no
   bloqueaba la salida que dejaba el inventario en negativo — punto 26.

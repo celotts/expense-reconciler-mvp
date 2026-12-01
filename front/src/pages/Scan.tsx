@@ -10,7 +10,7 @@ import type {
   ScanConfig, ScanCorrida, ScanEvent, ScanFile, ScanFileDetail, ScanItem, ScanOcrEstado,
   ScanResultado, ScanStats, ScanStatus,
 } from '../types/scan';
-import { Button, Card, Badge, Loading, EmptyState, Select, Modal } from '../components/ui';
+import { Button, Card, Badge, Loading, EmptyState, Select, Modal, Paginacion } from '../components/ui';
 import { SCAN_STATUS_META, motorLabel, accionLabel, COLOR_ESTADO, hayDiscrepanciaDeFormato } from '../utils/scan';
 import { VerArchivoEscaneado, VerDocumento } from '../components/TicketDocumento';
 import { PanelProgreso } from '../components/ScanProgreso';
@@ -1203,28 +1203,6 @@ export function TablaArchivos({ archivos, onAbrir }: {
           ))}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-function Paginacion({ pagina, porPagina, total, onCambiar }: {
-  pagina: number; porPagina: number; total: number; onCambiar: (p: number) => void;
-}) {
-  const paginas = Math.ceil(total / porPagina);
-  if (paginas <= 1) return null;
-  return (
-    <div className="flex items-center justify-between mt-3 text-sm">
-      <span className="text-gray-500">
-        Página {pagina + 1} de {paginas} · {total} archivos
-      </span>
-      <div className="flex gap-2">
-        <Button variant="secondary" size="sm" disabled={pagina === 0} onClick={() => onCambiar(pagina - 1)}>
-          Anterior
-        </Button>
-        <Button variant="secondary" size="sm" disabled={pagina >= paginas - 1} onClick={() => onCambiar(pagina + 1)}>
-          Siguiente
-        </Button>
-      </div>
     </div>
   );
 }
