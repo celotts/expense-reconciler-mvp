@@ -211,23 +211,38 @@ async def actualizar_cuenta(
         cambios["alias"] = cambios["alias"].strip()
     if "clabe" in cambios and cambios["clabe"] is not None:
         cambios["clabe"] = cambios["clabe"].strip()
+    if cambios.get("numero_cuenta") is not None:
+        # `ultimos4` es lo que se compara contra el documento cuando no viene
+        # el numero completo. Si se corrige el numero y no se recalcula, la
+        # cuenta queda con dos identidades distintas: la que muestra la lista
+        # y la que el lector usa para reconocerla.
+        numero = cambios["numero_cuenta"].strip()
+        cambios["numero_cuenta"] = numero
+        cambios["ultimos4"] = ultimos_cuatro(numero)
     for campo, valor in cambios.items():
         setattr(cuenta, campo, valor)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # La restriccion (empresa, banco, numero) vive en la base: dos cuentas
+        # con el mismo numero en la misma empresa no son dos verdades.
+        await db.rollback()
+        raise ValueError("Esa cuenta ya esta registrada en la empresa") from exc
     await db.refresh(cuenta)
     return cuenta
 
 
-def detectar_banco(
-    cabecera: str, bancos: list[BancoModel]
-) -> BancoModel | None:
-    """El banco que el documento NOMBRA, o `None` si no se puede afirmar.
+def bancos_mencionados(cabecera: str, bancos: list[BancoModel]) -> list[BancoModel]:
+    """Todos los bancos que el documento NOMBRA, en el orden del catalogo.
 
     Se compara contra `nombre` y `alias`, normalizados. Un alias corto como "BBVA"
     puede aparecer dentro de otra palabra: se exige que la forma normalizada del
     alias aparezca como secuencia en la cabecera normalizada, y se descarta un
     alias de menos de 4 caracteres para no declarar banco por dos letras sueltas.
-    Si dos bancos distintos encajan, no se elige uno: la ambiguedad no es acuerdo.
+
+    Se devuelve la lista y no un solo banco porque "no hay ninguno" y "hay dos"
+    piden acciones distintas, y el endpoint tiene que decirlas. Un `None` para
+    los dos casos obliga a un mensaje que sirve para ninguno.
     """
     texto = normalizar_texto(cabecera)
     encontrados: list[BancoModel] = []
@@ -240,6 +255,17 @@ def detectar_banco(
             for forma in formas
         ):
             encontrados.append(banco)
+    return encontrados
+
+
+def detectar_banco(
+    cabecera: str, bancos: list[BancoModel]
+) -> BancoModel | None:
+    """El banco que el documento NOMBRA, o `None` si no se puede afirmar.
+
+    Si dos bancos distintos encajan, no se elige uno: la ambiguedad no es acuerdo.
+    """
+    encontrados = bancos_mencionados(cabecera, bancos)
     if len(encontrados) == 1:
         return encontrados[0]
     return None

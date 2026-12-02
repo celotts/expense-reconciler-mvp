@@ -9,6 +9,7 @@ import {
 } from '../utils/extraction';
 import { VerDocumento } from '../components/TicketDocumento';
 import { ComprobanteAlLado, TextoLeido } from '../components/ComprobanteAlLado';
+import { BotonAccion } from '../components/BotonAccion';
 
 /**
  * Cola de revision: todo lo que el sistema NO se atrevio a dar por bueno.
@@ -387,15 +388,15 @@ export function TicketEnCola({
         */}
         {!editando && puede('editar') && (
           <div className="flex gap-2 shrink-0">
-            <Button onClick={onEditar} variant="secondary">Corregir</Button>
+            <BotonAccion onClick={onEditar} accion="corregir">Corregir</BotonAccion>
             {puede('aprobar') && ticket.extraction_status !== 'APROBADO' && (
               <Button onClick={() => aprobar()} disabled={ocupado}>
                 Aprobar
               </Button>
             )}
-            <Button onClick={onDescartar} variant="secondary" className="!text-red-700">
+            <BotonAccion onClick={onDescartar} accion="descartar">
               Descartar
-            </Button>
+            </BotonAccion>
           </div>
         )}
       </div>

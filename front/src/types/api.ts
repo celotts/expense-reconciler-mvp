@@ -195,6 +195,15 @@ export interface Ticket {
   identificacion_fiscal: string | null;
   folio: string | null;
   metodo_pago: string | null;
+  /** Los cinco datos fiscales del CFDI. `null` es real: un ticket de foto no
+   *  trae XML y por eso no hay UUID fiscal ni uso de CFDI. `estado_deducibilidad`
+   *  dice que se puede afirmar hoy con el papel que hay, y lo decide el servidor
+   *  (`deducibilidad_mx`), no la pantalla. */
+  uuid_fiscal: string | null;
+  uso_cfdi: string | null;
+  metodo_pago_sat: string | null;
+  forma_pago_sat: string | null;
+  estado_deducibilidad: string | null;
   link_facturacion: string | null;
   hash_duplicado: string | null;
   /** Aviso calculado antes de persistir. No es un veredicto. */
@@ -565,6 +574,13 @@ export interface BancoCreate {
   alias?: string;
 }
 
+/** Solo se manda lo que cambia: el PATCH usa `exclude_unset` en el servidor. */
+export interface BancoUpdate {
+  nombre?: string;
+  alias?: string;
+  activo?: boolean;
+}
+
 /** Cuenta de la empresa: el servidor NUNCA devuelve numero ni CLABE completos. */
 export interface CuentaBancaria {
   id: string;
@@ -584,6 +600,14 @@ export interface CuentaCreate {
   alias: string;
   numero_cuenta: string;
   clabe?: string;
+}
+
+/** `banco_id` no se puede cambiar: mover una cuenta de banco es registrarla. */
+export interface CuentaUpdate {
+  alias?: string;
+  numero_cuenta?: string;
+  clabe?: string;
+  activa?: boolean;
 }
 
 export interface FilaPropuesta {

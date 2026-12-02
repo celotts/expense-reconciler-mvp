@@ -770,6 +770,27 @@ CREATE INDEX IF NOT EXISTS ix_tickets_identificacion_fiscal
     ON tickets (identificacion_fiscal)
     WHERE identificacion_fiscal IS NOT NULL;
 
+-- Datos fiscales del CFDI 4.0 y estado de deducibilidad (0032)
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS uuid_fiscal VARCHAR(64);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS uso_cfdi VARCHAR(10);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS metodo_pago_sat VARCHAR(10);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS forma_pago_sat VARCHAR(10);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS estado_deducibilidad VARCHAR(30) NOT NULL
+    DEFAULT 'PENDIENTE_FACTURA';
+
+ALTER TABLE tickets DROP CONSTRAINT IF EXISTS ck_tickets_estado_deducibilidad;
+ALTER TABLE tickets ADD CONSTRAINT ck_tickets_estado_deducibilidad
+    CHECK (estado_deducibilidad IN
+           ('DEDUCIBLE', 'NO_DEDUCIBLE', 'PENDIENTE_FACTURA'));
+
+CREATE INDEX IF NOT EXISTS ix_tickets_pendientes_factura
+    ON tickets (company_id, expense_date)
+    WHERE estado_deducibilidad = 'PENDIENTE_FACTURA';
+
+CREATE INDEX IF NOT EXISTS ix_tickets_uuid_fiscal
+    ON tickets (uuid_fiscal)
+    WHERE uuid_fiscal IS NOT NULL;
+
 -- Caja chica, movimientos y huella fiscal (0021)
 CREATE TABLE IF NOT EXISTS cajas_chicas (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -906,7 +927,8 @@ INSERT INTO schema_migrations (nombre) VALUES
     ('0028_sesiones_activas.sql'),
     ('0029_estado_empresa.sql'),
     ('0030_anular_empresa_con_nota.sql'),
-    ('0031_bancos_y_estados_de_cuenta.sql')
+    ('0031_bancos_y_estados_de_cuenta.sql'),
+    ('0032_cfdi_y_deducibilidad.sql')
 ON CONFLICT (nombre) DO NOTHING;
 
 CREATE TABLE ticket_persistence (

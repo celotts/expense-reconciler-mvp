@@ -21,7 +21,8 @@ import hmac
 import json
 import re
 import time
-from datetime import date
+import unicodedata
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
@@ -177,6 +178,393 @@ def _fecha_y_resto(linea: str) -> tuple[date | None, str, list[str]]:
     return fecha, linea[:inicio] + linea[fin:], motivos
 
 
+# ---------------------------------------------------------------------------
+# Estados con la fecha en letra ("26 SEP") y el importe al final del bloque
+#
+# MEDIDO sobre un estado de Banamex: la fila NO es una linea. Empieza con
+# "28 SEP CONCEPTO..." y el importe y el saldo aparecen varias lineas despues,
+# a veces detras del corte de pagina (que mete encabezado y pie en medio del
+# movimiento). Un lector de una linea por movimiento devuelve 0 filas y el
+# endpoint responde 422 "No se leyeron movimientos del estado de cuenta".
+#
+# El signo NO se adivina por la columna: el texto plano pierde la posicion de
+# RETIROS y DEPOSITOS. Se deduce del saldo que corre: si el saldo anterior mas
+# el importe da el saldo impreso, es deposito; si el saldo anterior menos el
+# importe da el saldo impreso, es retiro. Un renglon cuyo saldo no se movio no
+# es un movimiento (el estado imprime avisos como "IMPORTE A EXENTAR").
+# ---------------------------------------------------------------------------
+
+MESES_ABREVIADOS = {
+    "ene": 1,
+    "feb": 2,
+    "mar": 3,
+    "abr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "ago": 8,
+    "sep": 9,
+    "sept": 9,
+    "set": 9,
+    "oct": 10,
+    "nov": 11,
+    "dic": 12,
+}
+MESES_COMPLETOS = {
+    "enero": 1,
+    "febrero": 2,
+    "marzo": 3,
+    "abril": 4,
+    "mayo": 5,
+    "junio": 6,
+    "julio": 7,
+    "agosto": 8,
+    "septiembre": 9,
+    "setiembre": 9,
+    "octubre": 10,
+    "noviembre": 11,
+    "diciembre": 12,
+}
+FECHA_MES_RE = re.compile(r"^\s*(\d{1,2})\s+([A-Za-zÁÉÍÓÚÜáéíóúü]{3,12})\.?\s*(.*)$")
+PERIODO_RE = re.compile(
+    r"del\s+\d{1,2}\s+de\s+([a-záéíóú]+)\s+al\s+\d{1,2}\s+de\s+([a-záéíóú]+)\s+de[l]?\s+(\d{4})",
+    re.IGNORECASE,
+)
+ANIO_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+PAGINA_RE = re.compile(r"\bp[aá]gina\s+\d+\s+de\s+\d+", re.IGNORECASE)
+CABECERA_ESTADO_LINEAS = 80
+
+_DATO_NO_VERIFICADO_RE = re.compile(
+    r"(?:\bDATO NO VERIFICADO\b|\bINSTITUCION\)|\bCTA\.|\bCLAVE\b|\bBENEFICIARIO\b|\bORDENANTE\b)",
+    re.IGNORECASE,
+)
+_REF_CON_NUMERO_RE = re.compile(r"\bREF\.?\s*\d+", re.IGNORECASE)
+_RASTREO_RE = re.compile(r"\bRASTREO\b.*$", re.IGNORECASE)
+_FOLIO_RE = re.compile(r"\b\d{3,}/\d{3,}\b")
+_REFERENCIA_INICIAL_RE = re.compile(r"^\s*(?:\d{6,}|MBAN\w*|ahorro\b)", re.IGNORECASE)
+_DIGITOS_LARGOS_RE = re.compile(r"\d{12,}")
+_DEPOSITO_RE = re.compile(
+    r"\b(?:DEPOSITO|ABONO|RECIBIDO|RECIBIDA|NOMINA|SPEI)\b", re.IGNORECASE
+)
+
+
+def _sin_acentos(texto: str) -> str:
+    descompuesto = unicodedata.normalize("NFD", texto)
+    return "".join(c for c in descompuesto if unicodedata.category(c) != "Mn")
+
+
+def _mes_abreviado(nombre: str) -> int | None:
+    return MESES_ABREVIADOS.get(_sin_acentos(nombre).strip(".").lower())
+
+
+def _periodo_del_estado(texto: str) -> tuple[int, int, bool]:
+    """Año y mes final del periodo, y si el año lo dijo el documento.
+
+    El estado imprime el año una sola vez, en el periodo ("del 26 de septiembre
+    al 25 de octubre del 2026"); las filas solo traen "28 SEP". Sin ese año la
+    fecha no se puede construir, y poner `date.today().year` es una suposicion:
+    se marca `fecha_ambigua` para que la fila vaya a revision.
+
+    El `mes > mes_fin` resuelve el corte que cruza el año: un periodo "del 26 de
+    diciembre al 25 de enero del 2027" tiene las filas de diciembre en 2026.
+    """
+    cabecera = "\n".join(texto.splitlines()[:CABECERA_ESTADO_LINEAS])
+    periodo = PERIODO_RE.search(cabecera)
+    if periodo is not None:
+        mes_fin = MESES_COMPLETOS.get(_sin_acentos(periodo.group(2)).lower())
+        if mes_fin is not None:
+            return int(periodo.group(3)), mes_fin, True
+    anio = ANIO_RE.search(cabecera)
+    if anio is not None:
+        return int(anio.group(1)), 12, True
+    return date.today().year, 12, False
+
+
+def _fecha_de_abreviatura(
+    linea: str, anio: int, mes_fin: int
+) -> tuple[date | None, str, list[str]]:
+    """Fecha de una linea "28 SEP CONCEPTO". No inventa dia ni mes."""
+    encontrada = FECHA_MES_RE.match(linea)
+    if encontrada is None:
+        return None, linea, []
+    mes = _mes_abreviado(encontrada.group(2))
+    if mes is None:
+        return None, linea, []
+    anio_de_la_fila = anio - 1 if mes > mes_fin else anio
+    try:
+        fecha = date(anio_de_la_fila, mes, int(encontrada.group(1)))
+    except ValueError:
+        return None, linea, ["fecha_no_valida"]
+    return fecha, encontrada.group(3), []
+
+
+def _titular_del_estado(texto: str) -> str | None:
+    """Nombre impreso bajo "MiCuenta", para no meterlo en cada concepto.
+
+    Es una linea del encabezado de cada pagina; sin quitarla acaba dentro de la
+    descripcion de los movimientos que cruzan un corte de pagina.
+    """
+    lineas = texto.splitlines()
+    for posicion, linea in enumerate(lineas[:20]):
+        if _sin_acentos(linea).strip().lower() == "micuenta":
+            for siguiente in lineas[posicion + 1 : posicion + 4]:
+                if siguiente.strip():
+                    return siguiente.strip()
+    return None
+
+
+def _es_furniture_de_pagina(linea: str, titular: str | None) -> bool:
+    """Encabezado, pie y numeracion de pagina, que no son movimientos.
+
+    La linea `Página 5 de 12` importa de verdad: tiene dos numeros y, si no se
+    descarta, puede tomarse como la linea de importe de un bloque.
+    """
+    limpia = linea.strip()
+    if not limpia:
+        return True
+    if PAGINA_RE.search(limpia):
+        return True
+    if titular and limpia == titular:
+        return True
+    arriba = _sin_acentos(limpia).upper()
+    return (
+        re.match(r"^\d{6,}\s+\d{6}\.", limpia) is not None
+        or arriba.startswith("SUC. ")
+        or arriba.startswith("CENTRO DE ATENCION")
+        or arriba.startswith("CIUDAD DE MEXICO:")
+        or arriba.startswith("RESTO DEL PAIS:")
+        or arriba.startswith("DETALLE DE OPERACIONES")
+        or arriba.startswith("FECHA CONCEPTO")
+        or "REPRESENTACION IMPRESA SIN VALIDEZ FISCAL" in arriba
+    )
+
+
+def _importes_de(
+    linea: str, decimal_separator: str, thousands_separator: str
+) -> list[Decimal]:
+    valores: list[Decimal] = []
+    for encontrado in IMPORTE_RE.finditer(linea):
+        crudo = encontrado.group(1)
+        if not _es_importe(crudo):
+            continue
+        try:
+            valores.append(_a_decimal(crudo, decimal_separator, thousands_separator))
+        except ValueError:
+            continue
+    return valores
+
+
+def _concepto_de_linea(linea: str) -> str:
+    """Linea sin folios, referencias ni importes. Lo que queda es el concepto."""
+    if _DIGITOS_LARGOS_RE.search(linea):
+        return ""
+    texto = _DATO_NO_VERIFICADO_RE.sub(" ", linea)
+    texto = _REF_CON_NUMERO_RE.sub(" ", texto)
+    texto = _RASTREO_RE.sub(" ", texto)
+    texto = _FOLIO_RE.sub(" ", texto)
+    texto = _REFERENCIA_INICIAL_RE.sub(" ", texto)
+    texto = IMPORTE_RE.sub(" ", texto)
+    texto = re.sub(r"\s+", " ", texto).strip(" \t|;:-.,()/")
+    return texto
+
+
+def _parece_deposito(concepto: str) -> bool:
+    return _DEPOSITO_RE.search(_sin_acentos(concepto).upper()) is not None
+
+
+def _parece_estado_por_bloques(texto: str) -> bool:
+    """El formato de fecha en letra, con saldo que corre por cada movimiento."""
+    lineas = texto.splitlines()
+    con_mes = sum(
+        1
+        for linea in lineas
+        if (encontrada := FECHA_MES_RE.match(linea)) is not None
+        and _mes_abreviado(encontrada.group(2)) is not None
+    )
+    cabecera = lineas[:CABECERA_ESTADO_LINEAS]
+    hay_saldo_anterior = any(
+        "SALDO ANTERIOR" in _sin_acentos(linea).upper() for linea in cabecera
+    )
+    hay_columnas = any(
+        "RETIRO" in arriba and "DEPOSITO" in arriba and "SALDO" in arriba
+        for arriba in (_sin_acentos(linea).upper() for linea in cabecera)
+    )
+    return con_mes >= 2 and (hay_saldo_anterior or hay_columnas)
+
+
+def _bloques_del_estado(
+    texto: str, anio: int, mes_fin: int, titular: str | None
+) -> list[dict]:
+    """Agrupa cada movimiento con todas sus lineas, aunque cruce una pagina."""
+    bloques: list[dict] = []
+    actual: dict | None = None
+    for indice, linea in enumerate(texto.splitlines()):
+        if _es_furniture_de_pagina(linea, titular):
+            continue
+        fecha, resto, motivos = _fecha_de_abreviatura(linea, anio, mes_fin)
+        if fecha is None:
+            if actual is not None:
+                actual["lineas"].append(linea)
+            continue
+        if actual is not None:
+            bloques.append(actual)
+        actual = {
+            "indice": indice,
+            "fecha": fecha,
+            "resto": resto,
+            "motivos": motivos,
+            "lineas": [],
+        }
+    if actual is not None:
+        bloques.append(actual)
+    return bloques
+
+
+def _parsear_por_bloques(
+    texto: str,
+    *,
+    fuente: str,
+    decimal_separator: str,
+    thousands_separator: str,
+) -> list[FilaPropuesta]:
+    base = Decimal("1.0000") if fuente == "pdf_texto" else Decimal("0.6500")
+    anio, mes_fin, anio_confiable = _periodo_del_estado(texto)
+    titular = _titular_del_estado(texto)
+    filas: list[FilaPropuesta] = []
+    saldo_anterior: Decimal | None = None
+
+    for bloque in _bloques_del_estado(texto, anio, mes_fin, titular):
+        if len(filas) >= MAX_FILAS:
+            break
+        motivos = list(bloque["motivos"])
+        if not anio_confiable:
+            motivos.append("fecha_ambigua")
+        lineas = bloque["lineas"]
+
+        completo = " ".join([bloque["resto"], *lineas])
+        if "SALDO ANTERIOR" in _sin_acentos(completo).upper():
+            importes = _importes_de(
+                bloque["resto"], decimal_separator, thousands_separator
+            )
+            if importes:
+                saldo_anterior = importes[-1].quantize(
+                    CENTAVO, rounding=ROUND_HALF_UP
+                )
+            continue
+
+        posicion_importe: int | None = None
+        for posicion in range(len(lineas) - 1, -1, -1):
+            if len(_importes_de(lineas[posicion], decimal_separator, thousands_separator)) >= 2:
+                posicion_importe = posicion
+                break
+
+        limite_concepto = (
+            posicion_importe if posicion_importe is not None else len(lineas) - 1
+        )
+        partes: list[str] = []
+        for linea in [bloque["resto"], *lineas[: limite_concepto + 1]]:
+            limpia = _concepto_de_linea(linea)
+            if not limpia:
+                continue
+            partes.append(limpia)
+            if len(partes) >= 8:
+                break
+        descripcion = re.sub(r"\s+", " ", " ".join(partes)).strip()[:500]
+        if not descripcion:
+            descripcion = "MOVIMIENTO SIN CONCEPTO"
+            motivos.append("concepto_no_leido")
+
+        if posicion_importe is None:
+            importes = (
+                _importes_de(lineas[-1], decimal_separator, thousands_separator)
+                if lineas
+                else []
+            )
+            if not importes:
+                motivos.append("importe_no_leido")
+                continue
+            leido = importes[-1].quantize(CENTAVO, rounding=ROUND_HALF_UP)
+            if saldo_anterior is not None and leido == saldo_anterior:
+                # Renglon informativo: el estado lo imprime pero el saldo no se
+                # movio (por ejemplo "CA CA" de un cargo que no se aplico).
+                continue
+            sentido = 1 if _parece_deposito(descripcion) else -1
+            amount = (Decimal(sentido) * importes[-1]).quantize(
+                CENTAVO, rounding=ROUND_HALF_UP
+            )
+            saldo = None
+            motivos.append("saldo_no_leido")
+        else:
+            valores = _importes_de(
+                lineas[posicion_importe], decimal_separator, thousands_separator
+            )
+            saldo = valores[-1].quantize(CENTAVO, rounding=ROUND_HALF_UP)
+            candidatos = [valor for valor in valores[:-1] if valor > 0]
+            if not candidatos:
+                motivos.append("importe_no_leido")
+                continue
+
+            elegido: Decimal | None = None
+            sentido = 0
+            if saldo_anterior is not None:
+                for candidato in candidatos:
+                    if (
+                        saldo_anterior + candidato
+                    ).quantize(CENTAVO, rounding=ROUND_HALF_UP) == saldo:
+                        elegido, sentido = candidato, 1
+                        break
+                    if (
+                        saldo_anterior - candidato
+                    ).quantize(CENTAVO, rounding=ROUND_HALF_UP) == saldo:
+                        elegido, sentido = candidato, -1
+                        break
+                if elegido is None:
+                    if saldo == saldo_anterior:
+                        # El saldo no se movio: no hay movimiento que importar.
+                        continue
+                    diferencia = abs(saldo - saldo_anterior)
+                    elegido = min(candidatos, key=lambda valor: abs(valor - diferencia))
+                    sentido = -1 if saldo < saldo_anterior else 1
+                    motivos.append("saldo_no_cuadra")
+            else:
+                elegido = candidatos[0]
+                sentido = 1 if _parece_deposito(descripcion) else -1
+                motivos.append("saldo_anterior_no_leido")
+            amount = (Decimal(sentido) * elegido).quantize(
+                CENTAVO, rounding=ROUND_HALF_UP
+            )
+
+        confianza = base
+        for motivo, castigo in (
+            ("fecha_ambigua", Decimal("0.1500")),
+            ("concepto_no_leido", Decimal("0.2000")),
+            ("saldo_no_leido", Decimal("0.2000")),
+            ("saldo_anterior_no_leido", Decimal("0.3000")),
+            ("saldo_no_cuadra", Decimal("0.3000")),
+        ):
+            if motivo in motivos:
+                confianza -= castigo
+        confianza = max(confianza, Decimal("0.0000"))
+
+        filas.append(
+            FilaPropuesta(
+                indice=bloque["indice"],
+                transaction_date=bloque["fecha"],
+                amount=amount,
+                description=descripcion,
+                reference=None,
+                saldo=saldo,
+                confianza=confianza,
+                motivos=motivos,
+                requiere_revision=bool(motivos) or confianza < Decimal("0.9000"),
+            )
+        )
+        if saldo is not None:
+            saldo_anterior = saldo
+
+    return filas
+
+
 def parsear_filas(
     texto: str,
     *,
@@ -185,6 +573,14 @@ def parsear_filas(
     thousands_separator: str = ".",
 ) -> list[FilaPropuesta]:
     """Convierte lineas del estado en propuestas. Sin escribir en la base."""
+    if _parece_estado_por_bloques(texto):
+        return _parsear_por_bloques(
+            texto,
+            fuente=fuente,
+            decimal_separator=decimal_separator,
+            thousands_separator=thousands_separator,
+        )
+
     base = Decimal("1.0000") if fuente == "pdf_texto" else Decimal("0.6500")
     filas: list[FilaPropuesta] = []
     saldo_anterior: Decimal | None = None

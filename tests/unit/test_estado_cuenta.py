@@ -84,6 +84,23 @@ class TestIdentidadDelDocumento:
         banorte = BancoModel(nombre="Banorte", alias="BANORTE")
         assert bancos_service.detectar_banco("BBVA BANORTE", [bbva, banorte]) is None
 
+    def test_la_lista_completa_distingue_ninguno_de_varios(self):
+        """El endpoint necesita saber cuantos nombra: 0 y 2 piden acciones opuestas."""
+        bbva = BancoModel(nombre="BBVA", alias="BBVA")
+        banorte = BancoModel(nombre="Banorte", alias="BANORTE")
+        assert bancos_service.bancos_mencionados("BANCO FANTASMA", [bbva, banorte]) == []
+        assert bancos_service.bancos_mencionados("BBVA BANORTE", [bbva, banorte]) == [
+            bbva,
+            banorte,
+        ]
+
+    def test_un_banco_de_baja_sigue_mencionado_para_poder_decirlo(self):
+        """La deteccion con inactivos es lo que permite decir "reactívelo"."""
+        banamex = BancoModel(nombre="Banamex", alias="Banamex", activo=False)
+        assert bancos_service.bancos_mencionados("MiCuenta Banamex", [banamex]) == [
+            banamex
+        ]
+
     def test_el_banco_se_lee_tambien_en_la_letra_pequena(self):
         """Medido en un estado real: BBVA en la fila 36, no en la 1."""
         banco = BancoModel(nombre="BBVA", alias="BBVA")

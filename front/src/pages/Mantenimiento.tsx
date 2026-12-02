@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa } from '../contextos/EmpresaContexto';
 import { Button, Card, Input, Modal, Select, Table } from '../components/ui';
+import { BotonAccion } from '../components/BotonAccion';
 import { usuariosApi } from '../services/usuarios';
 import type {
   MembresiaCreate,
@@ -215,7 +216,7 @@ export function Mantenimiento({
                 key: 'acciones', header: 'Acciones',
                 render: (u: Usuario) => (
                   <div className="flex gap-2">
-                    <Button size="sm" variant="edit" onClick={() => abrirEdicion(u)}>Editar</Button>
+                    <BotonAccion size="sm" accion="editar" onClick={() => abrirEdicion(u)}>Editar</BotonAccion>
                     <Button size="sm" variant="secondary" onClick={() => abrirReset(u)}>
                       Resetear clave
                     </Button>
@@ -257,16 +258,16 @@ export function Mantenimiento({
                         'Rol actualizado.',
                       )}
                     />
-                    <Button
+                    <BotonAccion
                       size="sm"
-                      variant={m.activo ? 'danger' : 'success'}
+                      accion={m.activo ? 'dar-de-baja' : 'reactivar'}
                       onClick={() => ejecutar(
                         () => usuariosApi.actualizarMembresia(m.user_id, { activo: !m.activo }, firma).then(() => undefined),
                         m.activo ? 'Acceso retirado en esta empresa.' : 'Acceso restaurado en esta empresa.',
                       )}
                     >
                       {m.activo ? 'Dar de baja' : 'Reactivar'}
-                    </Button>
+                    </BotonAccion>
                   </div>
                 ),
               },

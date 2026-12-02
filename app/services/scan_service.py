@@ -100,6 +100,8 @@ from app.services.auditoria import (
 )
 from app.services.capture import ExtractionUnavailable, capture_ticket
 from app.services.confidence_gate import gate_ticket
+from app.services.deducibilidad_mx import evaluar_deducibilidad
+from app.services.sat_validator import errores_de_validacion, evaluar_riesgo_sat
 from app.services.parser_service import TicketExtractionResult
 from app.services.periodo_contable_service import (
     OverridePeriodoCerrado,
@@ -612,6 +614,11 @@ async def _actualizar_ticket(
     archivo que cambio puede tener ahora el RFC que antes faltaba, y la
     confianza correcta es la de los datos nuevos.
     """
+    riesgo_sat = await evaluar_riesgo_sat(
+        rfc_emisor=extracted.provider_tax_id,
+        uuid_fiscal=extracted.uuid_fiscal,
+        total=str(extracted.total_amount),
+    )
     decision = gate_ticket(
         provider_name=extracted.provider_name,
         total_amount=extracted.total_amount,
@@ -622,6 +629,7 @@ async def _actualizar_ticket(
         ieps_amount=extracted.ieps_amount,
         confidence=extracted.confidence,
         source=extracted.confidence_source,
+        sat_errors=errores_de_validacion(riesgo_sat),
     )
 
     ticket.provider_name = extracted.provider_name
@@ -690,6 +698,21 @@ async def _actualizar_ticket(
     # un dato que nadie leyo. La regla es "esta fecha se leyo en ESTA lectura".
     ticket.expense_date = extracted.expense_date or date.today()
     ticket.fecha_provisional = extracted.expense_date is None
+
+    # Los datos fiscales se reescriben con la misma logica que el alta. Si se
+    # dejaran los de la lectura anterior, un XML reprocesado podria seguir
+    # contando como pendiente de factura aunque ya traiga su folio fiscal, y el
+    # reporte pediria una factura que ya esta en la carpeta.
+    ticket.uuid_fiscal = extracted.uuid_fiscal
+    ticket.uso_cfdi = extracted.uso_cfdi
+    ticket.metodo_pago_sat = extracted.metodo_pago_sat
+    ticket.forma_pago_sat = extracted.forma_pago_sat
+    ticket.estado_deducibilidad = evaluar_deducibilidad(
+        total=extracted.total_amount,
+        forma_pago=extracted.forma_pago_sat,
+        tiene_cfdi=extracted.uuid_fiscal is not None,
+        conceptos=extracted.items or (),
+    ).estado.value
 
     await db.commit()
     await db.refresh(ticket)

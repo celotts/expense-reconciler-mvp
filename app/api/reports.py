@@ -26,9 +26,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.deps import UsuarioActual
+from app.core.deps import EmpresaActiva, UsuarioActual
+from app.schemas.pendientes_factura import ReportePendientesFactura
 from app.schemas.reporte import ReporteCierreMensual
-from app.services import reporte_cierre
+from app.services import pendientes_factura, reporte_cierre
 from app.services.reporte_cierre import PATRON_PERIODO, PeriodoInvalido
 
 router = APIRouter()
@@ -73,6 +74,37 @@ async def _reporte(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="La empresa indicada no existe",
         ) from exc
+    except PeriodoInvalido as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
+@router.get(
+    "/pendientes-facturar", response_model=ReportePendientesFactura
+)
+async def pendientes_facturar(
+    periodo: Periodo,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    company_id: EmpresaActiva,
+    usuario: UsuarioActual,
+) -> ReportePendientesFactura:
+    """Los tickets del periodo que siguen sin CFDI, y el dinero en riesgo.
+
+    La empresa sale de `X-Company-ID` (`EmpresaActiva`), no de la query: este
+    es un reporte fiscal y sumar dos contribuyentes en una cifra seria entregar
+    un documento que no corresponde a nadie. Sin empresa no hay reporte; el
+    servicio nunca ve un `company_id` opcional.
+
+    `usuario` no se usa en el cuerpo, pero se declara para que la ruta siga
+    cubierta por la autenticacion y la guardia de permisos, igual que el resto
+    de `/reports`.
+    """
+    del usuario  # la dependencia autentica; el reporte no firma nada
+    try:
+        return await pendientes_factura.construir_reporte(
+            db, company_id=company_id, periodo=periodo
+        )
     except PeriodoInvalido as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)

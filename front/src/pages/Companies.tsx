@@ -4,6 +4,7 @@ import {
   Button, Input, Modal, Table, Card, Loading, EmptyState 
 } from '../components/ui';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
+import { BotonAccion } from '../components/BotonAccion';
 
 const ETIQUETA_ESTADO: Record<Company['estado'], string> = {
   activo: 'Activa',
@@ -147,21 +148,24 @@ export function Companies() {
       key: 'actions', header: 'Acciones',
       render: (c: Company) => puede('administrar') ? (
         <div className="flex gap-2">
-          <Button variant="edit" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(c); }}>Editar</Button>
+          <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(c); }}>Editar</BotonAccion>
           {c.estado === 'activo' && (
             // Con datos, "Eliminar" seria una promesa que el servidor rechaza:
             // se ofrece "Anular", que conserva la evidencia y se puede revertir.
             c.puede_eliminarse ? (
-              <Button variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); handleEliminar(c.id); }}>Eliminar</Button>
+              <BotonAccion accion="eliminar" size="sm" onClick={(e) => { e.stopPropagation(); handleEliminar(c.id); }}>Eliminar</BotonAccion>
             ) : (
-              <Button variant="secondary" size="sm" onClick={(e) => { e.stopPropagation(); abrirAnular(c); }}>Anular</Button>
+              // Anular retira la empresa del trabajo diario. Lleva el mismo rojo
+              // que su confirmacion en el modal: dos colores para la misma
+              // accion era el defecto que este archivo tenia.
+              <BotonAccion accion="anular" size="sm" onClick={(e) => { e.stopPropagation(); abrirAnular(c); }}>Anular</BotonAccion>
             )
           )}
           {c.estado === 'inactivo' && (
-            <Button variant="secondary" size="sm" onClick={(e) => { e.stopPropagation(); handleActivar(c.id); }}>Activar</Button>
+            <BotonAccion accion="activar" size="sm" onClick={(e) => { e.stopPropagation(); handleActivar(c.id); }}>Activar</BotonAccion>
           )}
           {c.estado === 'inactivo' && c.puede_eliminarse && (
-            <Button variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); handleEliminar(c.id); }}>Eliminar</Button>
+            <BotonAccion accion="eliminar" size="sm" onClick={(e) => { e.stopPropagation(); handleEliminar(c.id); }}>Eliminar</BotonAccion>
           )}
         </div>
       ) : null,
@@ -215,7 +219,7 @@ export function Companies() {
             />
             <div className="mt-4 flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setAnulando(null)}>Cancelar</Button>
-              <Button variant="danger" onClick={confirmarAnular}>Anular</Button>
+              <BotonAccion accion="anular" onClick={confirmarAnular}>Anular</BotonAccion>
             </div>
           </div>
         </div>

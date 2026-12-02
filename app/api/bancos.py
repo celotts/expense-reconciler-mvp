@@ -103,7 +103,11 @@ async def actualizar_cuenta(
     cuenta = await bancos_service.cuenta_en_empresa(db, cuenta_id, empresa)
     if cuenta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="La cuenta no existe")
-    cuenta = await bancos_service.actualizar_cuenta(db, cuenta, datos)
+    try:
+        cuenta = await bancos_service.actualizar_cuenta(db, cuenta, datos)
+    except ValueError as exc:
+        # Numero repetido o sin cuatro digitos: el mensaje dice cual de los dos.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await db.refresh(cuenta, attribute_names=["banco"])
     return _cuenta_response(cuenta)
 

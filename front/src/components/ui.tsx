@@ -29,6 +29,8 @@ import { useEffect, useState } from 'react';
 //
 // El numero no sale de un calculo: sale de medir. `py-2.5` + `text-base`
 // (16/24) = 44. `py-3` + `text-sm` (14/20) = 44.
+export type VarianteDeBoton = 'primary' | 'secondary' | 'danger' | 'ghost' | 'edit' | 'success';
+
 export function Button({ 
   children, 
   onClick, 
@@ -38,12 +40,25 @@ export function Button({
   type = 'button',
   className = '',
   ...props 
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'edit' | 'success'; size?: 'sm' | 'md' }) {
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: VarianteDeBoton; size?: 'sm' | 'md' }) {
   const base = 'rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
   const sizes = {
     sm: 'px-2.5 py-3 sm:py-1.5 text-sm',
     md: 'px-4 py-2.5 sm:py-2',
   };
+  // LA PALETA ES POR CLASE DE ACCION, NO POR PANTALLA.
+  //
+  // El color dice que le pasa al dato; el texto dice que accion es. Por eso son
+  // seis y no una por boton: `edit` (ambar) modifica algo que ya existe,
+  // `danger` (rojo) lo retira, `success` (verde) confirma o cierra,
+  // `secondary` (gris) es neutro, `primary` (azul) es la accion principal de la
+  // pantalla y `ghost` es solo para iconos sueltos (`x` de cerrar un aviso).
+  //
+  // Un boton de fila NO elige variante a mano: usa `BotonAccion` de
+  // `components/BotonAccion.tsx`, que traduce la accion a esta paleta. Si dos
+  // pantallas escriben su propio color, el mismo "Anular" sale gris en la fila y
+  // rojo en el modal, y el rojo deja de avisar. `npm run verify:acciones` lo
+  // comprueba.
   const variants = {
     primary: 'bg-blue-600 text-white hover:bg-blue-700',
     secondary: 'bg-gray-200 text-gray-800 hover:bg-gray-300',

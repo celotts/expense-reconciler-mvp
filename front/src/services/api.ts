@@ -5,7 +5,7 @@ import type {
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   ReporteExactitud,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
-  Banco, CuentaBancaria, CuentaCreate, BancoCreate,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
   EstadoCuentaPreview, ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
   Reconciliation, ReconciliationRunRequest, ReconciliationRunResponse,
@@ -791,11 +791,28 @@ export const bancosApi = {
   desactivar: (id: string) => fetchApi<Banco>(`/bancos/${id}/desactivar`, {
     method: 'POST',
   }),
+  actualizar: (id: string, datos: BancoUpdate) => fetchApi<Banco>(`/bancos/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(datos),
+  }),
+  activar: (id: string) => fetchApi<Banco>(`/bancos/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ activo: true }),
+  }),
   cuentas: (incluirInactivas = false) =>
     fetchApi<CuentaBancaria[]>(`/bancos/cuentas${incluirInactivas ? '?incluir_inactivas=true' : ''}`),
   crearCuenta: (datos: CuentaCreate) => fetchApi<CuentaBancaria>('/bancos/cuentas', {
     method: 'POST',
     body: JSON.stringify(datos),
+  }),
+  actualizarCuenta: (id: string, datos: CuentaUpdate) =>
+    fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(datos),
+    }),
+  activarCuenta: (id: string) => fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ activa: true }),
   }),
   desactivarCuenta: (id: string) => fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}/desactivar`, {
     method: 'POST',
@@ -967,7 +984,7 @@ export type {
   Ticket, TicketCreate, TicketUpdate, TicketReviewQueue, TicketReviewRequest,
   LineaTicketUpdate,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
-  Banco, CuentaBancaria, CuentaCreate, BancoCreate,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
   FilaPropuesta, CandidatoCuenta, EstadoCuentaPreview, FilaConfirmada,
   ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,

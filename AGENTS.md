@@ -38,7 +38,7 @@ No es una plataforma corporativa ni un producto de IA genérico. El valor está 
 | Informe | `app/services/reporte_cierre.py` → cierre mensual (JSON + PDF) |
 | Caja chica | `app/services/caja_chica_service.py` + `app/services/duplicados_service.py` → saldo atómico y huella fiscal |
 | Front | `front/src/` — React 18 + Vite + TS + Tailwind, 13 archivos de página (los nuevos son `CajaChica.tsx` y `Mantenimiento.tsx`) |
-| Tests | **2068**: **2067 passed, 1 skip**, sin warnings, medido en local con Python 3.14 y `env -u SECRET_KEY -u POSTGRES_PASSWORD -u password_inicial TICKETS_SCAN_RESET_HABILITADO=false PYTHONPATH=. pytest tests/ -q` (el shell exporta variables de entorno y la `.env` enciende el reset). Sin `git` fallan los tests de `.gitignore`/lockfile por entorno |
+| Tests | **2262**: **2261 passed, 1 skip** esperado en local (medido en el contenedor: **2250 passed, 1 skip, 11 fallos de entorno** — sin `git`, con las variables del shell y la `.env` con el reset encendido; los 11 pasan al corregir el entorno). Nuevas: 91 de CFDI, deducibilidad, SAT y copiloto. Comando local: `env -u SECRET_KEY -u POSTGRES_PASSWORD -u password_inicial TICKETS_SCAN_RESET_HABILITADO=false PYTHONPATH=. pytest tests/ -q` |
 
 ### Rutas que existen
 Las rutas del front son hashes y las decide `renderPage` en `App.tsx`: `#/dashboard` ·
@@ -133,7 +133,7 @@ make stats       # RAM/CPU vs cuota por contenedor
 make clean       # ⚠️ borra volúmenes (BD y modelos)
 make prune       # limpia imágenes/cache, conserva datos
 
-python3 -m pytest tests/ -q           # 2067 passed, 1 skip
+python3 -m pytest tests/ -q           # 2261 passed, 1 skip (ver nota de entorno en la tabla de arriba)
 python3 -m pytest tests/unit -q
 python3 -m pytest tests/integration -q
 
@@ -142,6 +142,8 @@ cd front && npm run verify:caja       # 16 comprobaciones sobre el HTML de CajaC
 cd front && npm run verify:menu       # orden del menú y roles por empresa
 cd front && npm run verify:permisos   # HTML: viewer ve datos, no ve botones de firma
 cd front && npm run verify:mantenimiento # HTML de Mantenimiento y orden de headers
+cd front && npm run verify:categorias  # HTML: Editar ámbar y Dar de baja rojo, no `ghost`
+cd front && npm run verify:acciones    # un color por clase de acción en TODO el front
 cd front && npm run verify:fecha      # la fecha no se corre un día
 ```
 
@@ -1763,10 +1765,96 @@ decodifica el XML y le pasa el texto a la cascada de texto con `ConfidenceSource
 las reglas leen el XML y, si no alcanzan, se pregunta al modelo; `exigir_items=True`
 porque un comprobante en texto digital tambien puede tener conceptos.
 
-**Lo que NO se hizo en este sub-paso:** la extraccion de los campos del CFDI
-(Comprobante / Conceptos) con regex estructurado. Se dejo para los sub-pasos siguientes:
-hasta que el parser conozca las etiquetas del CFDI, leer el XML crudo con el vocabulario de
-casillas (`RFC:`, `TOTAL:`) es el primer paso y ya corre.
+**Sub-paso 2 (2026-12-01): el CFDI 4.0 tiene parser propio.** `app/services/cfdi_parser.py`
+usa `defusedxml`, no `xml.etree` pelado: un CFDI es un archivo que llega de fuera y
+`ElementTree` expande entidades externas (XXE) y acepta bombas de expansion (Billion
+Laughs). `defusedxml` rechaza las dos antes de que el arbol exista. El parser extrae
+`uuid`, `rfc_emisor`, `rfc_receptor`, `regimen_fiscal`, `uso_cfdi`, `metodo_pago`,
+`forma_pago`, `fecha`, `subtotal`, `iva`, `ieps`, `retenciones`, `total` y `conceptos`
+(incluido `ClaveProdServ`, que es lo que distingue una gasolina de un articulo cuando la
+descripcion viene abreviada). Los importes son `Decimal` cuantizados `ROUND_HALF_UP`;
+no hay un solo `float`.
+
+**El XML no pasa por OCR ni por el modelo, y se nota en el origen.** `capture._desde_cfdi`
+mapea el `CFDI` a `TicketExtractionResult` con `confidence=1.0` y
+`confidence_source=ConfidenceSource.XML`. La pregunta "¿este ticket tiene CFDI?" se
+responde con `uuid_fiscal is not None`, **no** con `confidence_source`: un XML que no es
+CFDI cae a la cascada de texto y conserva `origen=xml`, pero no tiene UUID y no puede
+contar como factura.
+
+**La deducibilidad es una decision determinista y vive fuera del gate**
+(`app/services/deducibilidad_mx.py`). Tres reglas, y ninguna la decide un modelo:
+un pago en efectivo (`forma_pago == "01"`) con total **estrictamente mayor** a
+`$2,000.00` no es deducible; una gasolina pagada en efectivo no lo es a ningun monto
+(primero `ClaveProdServ` con prefijo `151015`, y solo si falta, palabras de combustible en
+la descripcion); un ticket sin XML/CFDI queda en `PENDIENTE_FACTURA`, que no es "no
+deducible" sino "todavia no se puede afirmar". El borde es exacto: `2000.00` si deduce,
+`2000.01` no. Una `forma_pago` ausente **no** se asume efectivo: se dice lo que el papel
+sostiene.
+
+**La persistencia y el reporte cierran la cadena.** `ticket_persistence` calcula
+`evaluar_deducibilidad(...)` y escribe `uuid_fiscal`, `uso_cfdi`, `metodo_pago_sat`,
+`forma_pago_sat` y `estado_deducibilidad` (migracion `0032_cfdi_y_deducibilidad.sql` y su
+espejo en `init.sql`, con `CHECK` de estados y dos indices:
+`ix_tickets_pendientes_factura`, `ix_tickets_uuid_fiscal`).
+`GET /api/v1/reports/pendientes-facturar?periodo=YYYY-MM` devuelve los tickets del periodo
+sin XML, con monto e IVA en riesgo, filtrados por `X-Company-ID`; el periodo invalido es
+422, no una lista vacia. `TicketResponse` expone los cinco campos para que el front no
+tenga que adivinar.
+
+### El escudo del SAT: dos preguntas, dos velocidades, y el gate no hace red
+`app/services/sat_validator.py` separa **hechos** de **decision**. Hechos: ¿el RFC del
+emisor esta en la lista 69-B (EFOS)? ¿el CFDI sigue vigente? Decision: el gate recibe
+`sat_errors` ya calculados y los trata como fallos de validacion. El gate **no** llama a
+la red: un timeout dentro de `decide_status` convertiria una caida del SAT en un escaneo
+colgado.
+
+- La lista 69-B es local y determinista. `SAT_EFOS_PATH` vacio significa **lista vacia**,
+  no "todos son EFOS": un archivo ausente no puede inventar acusaciones.
+- El estado del CFDI se consulta con `SAT_CFDI_STATUS_URL` y timeout
+  (`SAT_CFDI_STATUS_TIMEOUT`). URL vacia significa **no preguntar**, y el estado queda
+  `DESCONOCIDO`, nunca `VIGENTE`.
+- `DESCONOCIDO` **no** impide guardar ni conciliar, pero impide `AUTO_APROBADO` en un
+  ticket que trae `uuid_fiscal` (`cfdi_status_no_verificado`). En un ticket sin CFDI no
+  hay pregunta que hacer y no bloquea.
+- Un RFC en 69-B (`rfc_en_lista_69b`) o un CFDI cancelado (`cfdi_cancelado`) es un fallo
+  critico: nunca `AUTO_APROBADO`.
+- `gate_manual_ticket` **no** recibe `sat_errors` a proposito: una persona que aprueba con
+  el papel en la mano es la respuesta, no el automatismo que el escudo detiene.
+- `SAT_VALIDACION_HABILITADA=false` apaga el escudo y no bloquea nada. Es una bandera de
+  configuracion, no un estado que se deduce de que la lista este vacia.
+
+`ticket_persistence.persistir_extraccion` y `scan_service._actualizar_ticket` calculan el
+riesgo **antes** de `gate_ticket` y le pasan `errores_de_validacion(...)`; el segundo
+tambien reescribe los campos fiscales y la deducibilidad al releer un archivo.
+
+### El copiloto contable: el modelo redacta, el servidor elige la consulta
+`POST /api/v1/ia/consultar` (`app/api/copiloto.py` +
+`app/services/copiloto.py`). El modelo **no** escribe SQL y no elige libremente que se
+consulta: `elegir_consulta` mapea palabras clave a una lista cerrada (`CONSULTAS`) y cada
+consulta lleva `company_id` desde `_condiciones_base`, junto con el filtro de
+`ExtractionStatus.RECHAZADO` y el rango de fechas. La empresa sale de `X-Company-ID`, nunca
+del cuerpo (`extra="forbid"`); un `company_id` en el JSON es 422.
+
+- El periodo se resuelve en el servidor (`este mes`, `mes pasado`, etc.) y un
+  `YYYY-MM` invalido es 422.
+- Una pregunta que no se entiende devuelve **200** con `estado="no_entendida"` y la lista
+  de lo que si se puede preguntar, no un 422: el cliente no mando un dato invalido, hizo
+  una pregunta que el catalogo no cubre.
+- Los numeros que el modelo cita se verifican contra los datos calculados con
+  `_numeros_de` (la misma normalizacion de `ia_asistida`). Si inventa uno, `estado="descartada"`
+  y la respuesta viaja vacia.
+- Sin IA o con el modelo caido, `estado="no_disponible"` **conserva los datos calculados**:
+  el valor del copiloto no es el texto, es la consulta parametrizada y filtrada.
+- Es de solo lectura: `_RUTAS_DE_SOLO_LECTURA` incluye `/api/v1/ia/consultar`, asi que
+  `viewer` puede preguntar aunque sea POST. La autoridad sigue siendo el servidor.
+
+Verificacion: `tests/unit/test_cfdi_parser.py`, `tests/unit/test_capture_cfdi.py`,
+`tests/unit/test_deducibilidad_mx.py`, `tests/unit/test_sat_validator.py`,
+`tests/unit/test_copiloto.py`, `tests/integration/test_copiloto_api.py` y
+`tests/integration/test_reporte_pendientes_facturar.py` (**91 pruebas** entre los siete).
+La coleccion de Insomnia se regenero con las dos rutas nuevas y ahora tiene **134
+peticiones en 23 carpetas** (carpeta nueva: Copiloto).
 
 ### El sufijo legal no es basura (MEDIDO 2026-11-01, P0 cerrado)
 
@@ -2000,7 +2088,9 @@ El orden **no se hace en el navegador**: ordenar la página actual deja el resto
 
 Los encabezados de `Table` son `bg-slate-100` con borde y texto `slate-700`: suficiente contraste para distinguirlos del cuerpo sin el bloque oscuro que rompía la paleta.
 
-Verificación: `tests/integration/test_paginacion_tickets.py` (6), `tests/integration/test_tipos_gasto_api.py` (19), `npm run build`, `npm run verify` y `make insomnia-check` (122 peticiones, 20 carpetas). Suite completa: **2112 passed, 1 skipped**.
+**Las acciones de una fila son botones con color, no palabras sueltas.** `Editar` y `Dar de baja` estaban en `variant="ghost"` (`bg-transparent`, texto gris): dentro de una columna de acciones eso deja dos textos que se leen como un dato más de la fila y no dicen cuál cambia el registro y cuál lo retira. Ahora usan las variantes que ya existían en `Button` —`edit` (ámbar) y `danger` (rojo)— y lo mismo en `Tickets.tsx` para `Editar`. **El color no se elige en la pantalla: lo decide `components/BotonAccion.tsx`** (`VARIANTE_DE_ACCION`), igual que los roles viven en `permisos.ts`; `Editar`/`Corregir` → ámbar, `Eliminar`/`Dar de baja`/`Anular`/`Descartar` → rojo, `Activar`/`Reactivar` → verde, `Cancelar` → gris. `npm run verify:acciones` mide el HTML del mapa **y** recorre el fuente para que ninguna pantalla vuelva a pintar una de esas acciones con `<Button>` y su color a mano — que es cómo el mismo "Anular" salía gris en una fila y rojo en su modal. La baja solo se ofrece sobre una cuenta sin gastos ni productos, porque retirarla dejaría un cierre apuntando a una cuenta cerrada. `npm run verify:categorias` monta la pantalla con `itemsIniciales`/`totalInicial` (el mismo patrón que `Mantenimiento` y `Cierre`: `renderToStaticMarkup` no corre `useEffect`) y mira **las etiquetas renderizadas**: que sean `<button>` y que lleven `bg-amber-500` / `bg-red-600`. Revertir cualquiera a `ghost` lo mata, comprobado.
+
+Verificación: `tests/integration/test_paginacion_tickets.py` (6), `tests/integration/test_tipos_gasto_api.py` (19), `npm run build`, `npm run verify:categorias` (9), `npm run verify` y `make insomnia-check` (122 peticiones, 20 carpetas). Suite completa: **2112 passed, 1 skipped**.
 
 ---
 
@@ -2014,11 +2104,13 @@ Los movimientos bancarios ya no se importan como texto suelto. `bancos` es globa
 
 **Minimización.** El PDF se lee local (`pdfplumber`/Tesseract, sin IA remota); ni la respuesta ni el catálogo devuelven número completo ni CLABE, solo máscaras; no se devuelve `raw_text`. La pantalla `BankTransactions.tsx` muestra los candidatos, permite excluir filas marcadas para revisión y corregir fecha/importe/concepto/referencia antes de confirmar. No hay saldo bancario: el cruce sigue siendo por monto y fecha.
 
-Verificación: `tests/unit/test_estado_cuenta.py` (19), `tests/integration/test_estados_cuenta_api.py` (18), `npm run build`, `npm run verify` y `make insomnia-check`. La colección se regeneró: **132 peticiones en 22 carpetas** (dos nuevas: Bancos y cuentas, Estados de cuenta); las rutas nuevas no piden `X-Contrasena-Actual`, así que `RUTAS_CON_CONTRASENA` no cambió. La restricción única de cuenta está en el modelo **y** en `init.sql`/migración: sin ella SQLite aceptaba duplicados que Postgres rechaza.
+**El catálogo se corrige desde la pantalla, y el número de cuenta también.** Antes `BankTransactions.tsx` solo registraba bancos y cuentas: un typo en el número obligaba a crear otra cuenta y dejar la vieja apuntando a los movimientos ya importados. Ahora cada fila de banco y de cuenta lleva `Editar` (ámbar), `Dar de baja` (rojo) o `Reactivar` (verde) con `BotonAccion`, y el mismo modal registra y edita. `PATCH /bancos/cuentas/{id}` acepta `numero_cuenta` y **recalcula `ultimos4`** en el servicio: es lo que el lector compara contra el documento cuando no viene el número completo, así que dejar el viejo produce una cuenta con dos identidades que ya no coincide con nada. `banco_id` **no** es corregible (mover una cuenta de banco es registrar otra), y un número ya registrado en la empresa responde `409`, no un 500 de la restricción única. El formulario de edición deja el número y la CLABE en blanco a propósito —el servidor solo devuelve máscaras— y "dejar en blanco" significa conservar, no borrar. `GET /bancos?incluir_inactivos=true` y `GET /bancos/cuentas?incluir_inactivas=true` se piden con `true` para que una baja se pueda deshacer sin tocar la base.
 
-**MEDIDO el 2026-11-29: registrar una cuenta daba 422 y no se veía por qué.** El `<select>` de banco no tenía opción vacía: el estado arrancaba en `''`, el navegador mostraba el primer banco como elegido y el formulario se enviaba con `banco_id=''` — `uuid_parsing`, longitud 0. Y el `catch` pintaba el mensaje en el banner de la página, **detrás del overlay `z-50` del modal**: el operador veía el modal sin cambio y la consola sola. Dos defensas, porque una no basta: (1) opción vacía `Seleccione un banco` **antes** de los bancos, con `required` en el `<select>`; (2) `validarCuenta()` dice los cuatro 422 del schema antes de gastar la petición, y `AvisoErrorDelModal` pinta el error **dentro** del formulario. El servidor sigue siendo la autoridad: el front solo evita un viaje que ya sabe que va a fallar. Verificación: `npm run verify:bancos` (17 comprobaciones sobre el HTML del formulario real, no sobre el retorno de una función) y `scripts/verify_mantenedor_bancos_mutations.py` (4 mutaciones, las 4 mueren — la de `required` sobrevivió hasta que se miró solo el fragmento del `<select>`, porque los `Input` también llevan `required`).
+Verificación: `tests/unit/test_estado_cuenta.py` (19), `tests/integration/test_estados_cuenta_api.py` (22), `npm run build`, `npm run verify` y `make insomnia-check`. La colección se regeneró: **132 peticiones en 22 carpetas** (dos nuevas: Bancos y cuentas, Estados de cuenta); las rutas nuevas no piden `X-Contrasena-Actual`, así que `RUTAS_CON_CONTRASENA` no cambió. La restricción única de cuenta está en el modelo **y** en `init.sql`/migración: sin ella SQLite aceptaba duplicados que Postgres rechaza.
 
-**MEDIDO el 2026-11-29 con `Estado de cuenta (3).pdf` de descargas.** El `400` decía que no reconocía al banco aunque el papel sí es Banamex: `MiCuenta` en la línea 5 y `Banamex` en la **36**, y la ventana vieja miraba solo 30. El emisor se lee ahora en `BANCO_CABECERA_LINEAS = 50` (`cabecera_para_banco`); la cuenta sigue en `CABECERA_LINEAS = 30`, porque un precio suelto `5,634` en la letra pequeña no puede volverse últimos 4. El error pasó a la pregunta correcta: el documento nombra la cuenta terminada en `8849` (CLABE `8496`) y la registrada termina en `5634` — hay que registrar esa cuenta antes de leer el estado. Verificación: `scripts/verify_estado_cuenta_mutations.py` (3 mutaciones, las 3 mueren).
+**MEDIDO el 2026-11-29: registrar una cuenta daba 422 y no se veía por qué.** El `<select>` de banco no tenía opción vacía: el estado arrancaba en `''`, el navegador mostraba el primer banco como elegido y el formulario se enviaba con `banco_id=''` — `uuid_parsing`, longitud 0. Y el `catch` pintaba el mensaje en el banner de la página, **detrás del overlay `z-50` del modal**: el operador veía el modal sin cambio y la consola sola. Dos defensas, porque una no basta: (1) opción vacía `Seleccione un banco` **antes** de los bancos, con `required` en el `<select>`; (2) `validarCuenta()` dice los cuatro 422 del schema antes de gastar la petición, y `AvisoErrorDelModal` pinta el error **dentro** del formulario. El servidor sigue siendo la autoridad: el front solo evita un viaje que ya sabe que va a fallar. Verificación: `npm run verify:bancos` (17 comprobaciones sobre el HTML del formulario real, no sobre el retorno de una función) y `scripts/verify_mantenedor_bancos_mutations.py` (7 mutaciones, las 7 mueren, tres de ellas sobre la edición: exigir el número que no se puede precargar, mover la cuenta de banco y perder el "vacío conserva" — la de `required` sobrevivió hasta que se miró solo el fragmento del `<select>`, porque los `Input` también llevan `required`).
+
+**MEDIDO el 2026-11-29 con `Estado de cuenta (3).pdf` de descargas.** El `400` decía que no reconocía al banco aunque el papel sí es Banamex: `MiCuenta` en la línea 5 y `Banamex` en la **36**, y la ventana vieja miraba solo 30. El emisor se lee ahora en `BANCO_CABECERA_LINEAS = 50` (`cabecera_para_banco`); la cuenta sigue en `CABECERA_LINEAS = 30`, porque un precio suelto `5,634` en la letra pequeña no puede volverse últimos 4. El error pasó a la pregunta correcta: el documento nombra la cuenta terminada en `8849` (CLABE `8496`) y la registrada termina en `5634` — hay que registrar esa cuenta antes de leer el estado. Verificación: `scripts/verify_estado_cuenta_mutations.py` (4 mutaciones, las 4 mueren; la cuarta es que corregir el número deje los últimos 4 viejos).
 
 ---
 

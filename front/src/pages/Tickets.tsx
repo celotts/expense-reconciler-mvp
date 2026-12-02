@@ -15,6 +15,7 @@ import {
 } from '../utils/validation';
 import { dinero, fecha } from '../utils/format';
 import { VeredictoTicket } from '../components/VeredictoTicket';
+import { BotonAccion } from '../components/BotonAccion';
 import { ComprobanteAlLado } from '../components/ComprobanteAlLado';
 
 /** Como se filtra esta pantalla.
@@ -525,10 +526,10 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     { key: 'actions', header: 'Acciones', render: (t: Ticket) => (
       <div className="flex gap-2">
         {puede('editar') && (
-          <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</Button>
+          <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</BotonAccion>
         )}
         {puede('borrar') && (
-          <Button variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); requestDelete(t); }}>Eliminar</Button>
+          <BotonAccion accion="eliminar" size="sm" onClick={(e) => { e.stopPropagation(); requestDelete(t); }}>Eliminar</BotonAccion>
         )}
       </div>
     )},
@@ -1027,9 +1028,9 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
                   </div>
                   <div className="flex gap-3 justify-end">
                     <Button variant="ghost" onClick={() => { setExtractionResult(null); setExtractionWarnings([]); }}>Nueva extracción</Button>
-                    <Button variant="edit" onClick={editarAntesDeGuardar}>
+                    <BotonAccion accion="corregir" onClick={editarAntesDeGuardar}>
                       Revisar y corregir
-                    </Button>
+                    </BotonAccion>
                     <Button onClick={aceptarLecturaDeIA} disabled={submitting || !pendingFile}>
                       {submitting ? 'Verificando...' : 'Aceptar y verificar con IA'}
                     </Button>
@@ -1053,9 +1054,9 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           <p className="text-sm text-gray-500">Esta acción no se puede deshacer.</p>
           <div className="flex justify-end gap-3 pt-4 border-t">
             <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>Cancelar</Button>
-            <Button variant="danger" onClick={handleDelete} disabled={deleting}>
+            <BotonAccion accion="eliminar" onClick={handleDelete} disabled={deleting}>
               {deleting ? 'Eliminando...' : 'Eliminar'}
-            </Button>
+            </BotonAccion>
           </div>
         </div>
       </Modal>

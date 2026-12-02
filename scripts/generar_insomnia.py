@@ -174,6 +174,11 @@ CARPETAS: list[tuple[str, str]] = [
     # Solo lectura, pero es una superficie nueva: si cae en "Sin /api/v1" el
     # test de rutas huerfanas lo delata y la coleccion no la ofrece.
     ("/ia-asistida", "IA asistida"),
+    # El copiloto es otra superficie y otra pregunta: `ia-asistida` explica un
+    # ticket que ya existe; `/ia/consultar` responde sobre los datos de la
+    # empresa. Va DESPUES de `/ia-asistida` porque `_carpeta_de` compara por
+    # prefijo y `/ia` tambien casa con `/ia-asistida`.
+    ("/ia", "Copiloto"),
     ("/expenses", "Expenses"),
     ("/scan", "Scan"),
     ("/usuarios", "Usuarios"),
@@ -266,6 +271,13 @@ NOMBRES: dict[tuple[str, str], str] = {
     # misma decision. estan en la carpeta "Reports" y en ese orden.
     ("GET", "/reports/cierre-mensual"): "r1. Informe de cierre (JSON, para revisar antes de firmar)",
     ("GET", "/reports/cierre-mensual.pdf"): "r2. Descargar el PDF  <- lo que se entrega al cliente",
+    # El reporte de facturas pendientes es lo que falta para deducir, no un
+    # estado de resultados: por eso va con el informe de cierre y no con los
+    # tickets. Filtra por periodo con `?periodo=YYYY-MM` y por empresa con la
+    # cabecera X-Company-ID.
+    ("GET", "/reports/pendientes-facturar"): (
+        "r3. Tickets sin factura del periodo (lo que falta para deducir)"
+    ),
     ("GET", "/companies/"): "3. Listar Empresas  <- fija {{ company_id }} sola",
     ("POST", "/companies/"): "c1. Crear empresa",
     ("GET", "/companies/{company_id}"): "c2. Ver una empresa",
@@ -314,6 +326,13 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("DELETE", "/tickets/{ticket_id}"): "t8. Borrar un ticket",
     ("GET", "/ia-asistida/tickets/{ticket_id}/explicacion"): (
         "ia1. Explicar un ticket (solo lectura; puede descartarse por numeros inventados)"
+    ),
+    # El copiloto NO escribe SQL libre ni elige la consulta: el servidor mapea la
+    # pregunta a una consulta parametrizada y siempre filtra por X-Company-ID. El
+    # nombre lo dice porque una pregunta en lenguaje natural no deja ver a que
+    # datos va a tocar.
+    ("POST", "/ia/consultar"): (
+        "ia2. Preguntar en lenguaje natural (consulta predefinida; solo lectura)"
     ),
     ("GET", "/scan/config"): "s1. Configuracion del escaner",
     ("GET", "/scan/ocr"): "s2. Estado del OCR (hay Tesseract?)",

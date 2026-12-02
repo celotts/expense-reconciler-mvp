@@ -38,7 +38,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Protocol
 
 from app.core.config import settings
@@ -1013,6 +1013,100 @@ def _ocr_por_defecto(datos: bytes) -> ResultadoOCR:
     return leer_imagen(datos)
 
 
+async def _desde_cfdi(
+    content: bytes,
+    extract_from_text: ExtractTextFn | None,
+) -> TicketExtractionResult:
+    """Un XML con firma de CFDI se lee con el parser fiscal, no con OCR ni modelo.
+
+    El CFDI es texto digital y estructurado: sus montos no se "estiman", se
+    declaran en atributos con nombre. Mandarlo al modelo seria pagar una
+    inferencia para que adivine lo que el archivo dice literalmente, y peor,
+    abriria la puerta a que devuelva un total que el XML no sostiene.
+
+    `confidence=1.0` no es optimismo: es que aqui no hubo lectura, hubo parseo
+    de un campo. Lo que puede fallar es el documento (un CFDI cancelado, un
+    emisor en la lista 69-B), y eso lo juzga el gate, no este constructor.
+
+    Si el XML no es un CFDI 4.0 valido se degrada a la cascada de texto: las
+    reglas lo intentan con origen `xml`, y si no alcanzan se le pregunta al
+    modelo. Si el modelo es quien acaba leyendo, el origen se reporta `llm`,
+    porque `confidence_source` dice quien leyo, no por donde empezo.
+    """
+    from app.services.cfdi_parser import CFDIParseError, parse_cfdi_xml
+
+    try:
+        cfdi = parse_cfdi_xml(content)
+    except CFDIParseError as exc:
+        logger.info("el XML no es un CFDI 4.0 (%s); se lee como texto", exc)
+        texto = content.decode("utf-8", errors="replace")
+        return await _cascada_texto(
+            texto, ConfidenceSource.XML, extract_from_text, exigir_items=True
+        )
+
+    return _resultado_de_cfdi(cfdi, content)
+
+
+def _resultado_de_cfdi(cfdi, content: bytes) -> TicketExtractionResult:
+    """Traduce `CFDIData` al resultado que consumen el gate y la persistencia.
+
+    El proveedor es el EMISOR del comprobante, no el receptor: quien cobra es
+    quien aparece en el gasto. `provider_name` cae al RFC si el XML no trae el
+    nombre, porque un proveedor vacio manda el ticket a la cola con
+    `provider_missing` aunque el RFC lo identifique sin ambiguedad.
+
+    Los importes se cuantizan a centavos con `ROUND_HALF_UP` y las lineas van
+    con las llaves que `inventario_service.interpretar_items` ya sabe leer
+    (`description`, `quantity`, `unit_price`, `total`). `clave_prod_serv` se
+    conserva porque la deducibilidad de combustible (paso 3) se decide por esa
+    clave, no por el texto de la descripcion.
+    """
+    centavos = Decimal("0.01")
+
+    def _centavos(valor: Decimal) -> Decimal:
+        return valor.quantize(centavos, rounding=ROUND_HALF_UP)
+
+    nombre = (cfdi.nombre_emisor or "").strip() or cfdi.rfc_emisor
+    items = [
+        {
+            "description": concepto.descripcion,
+            "quantity": concepto.cantidad,
+            "unit_price": concepto.valor_unitario,
+            "total": concepto.importe,
+            "clave_prod_serv": concepto.clave_prod_serv,
+        }
+        for concepto in cfdi.conceptos
+    ]
+
+    return TicketExtractionResult(
+        provider_name=nombre,
+        provider_tax_id=_rfc_en_forma(cfdi.rfc_emisor),
+        total_amount=_centavos(cfdi.total),
+        tax_amount=_centavos(cfdi.iva),
+        expense_date=cfdi.fecha,
+        category=None,
+        raw_text=content.decode("utf-8", errors="replace"),
+        subtotal=_centavos(cfdi.subtotal),
+        # `None` cuando el CFDI no trae IEPS, por la misma convencion que el
+        # resto de la cascada: `0.00` afirma que el papel lo imprime en cero.
+        ieps_amount=_centavos(cfdi.ieps) if cfdi.ieps else None,
+        items=items or None,
+        # Un CFDI valido es una lectura determinista, no una estimacion. El
+        # 1.0 es el unico valor que no miente sobre eso.
+        confidence=1.0,
+        confidence_source=ConfidenceSource.XML,
+        folio=cfdi.folio,
+        metodo_pago=cfdi.metodo_pago,
+        # Los campos fiscales del CFDI, que el gate y la decision de
+        # deducibilidad necesitan. `uuid_fiscal` es la diferencia entre una
+        # factura y un XML con forma de una: sin timbre no hay folio fiscal.
+        uuid_fiscal=cfdi.uuid,
+        uso_cfdi=cfdi.uso_cfdi,
+        metodo_pago_sat=cfdi.metodo_pago,
+        forma_pago_sat=cfdi.forma_pago,
+    )
+
+
 async def capture_ticket(
     content: bytes,
     file_type: str,
@@ -1056,15 +1150,7 @@ async def capture_ticket(
         )
 
     if file_type == "xml":
-        # Un CFDI llega como XML: texto digital, sin OCR, sin render, sin modelo
-        # en la ruta base. La fuente es el texto del XML y el origen que se reporta
-        # es `xml`. El parseo por reglas ve el XML; si no saca provecho, la cascada
-        # de texto decide (la extraccion de Conceptos del CFDI es la que viene en
-        # los sub-pasos siguientes de este plan).
-        texto = content.decode("utf-8", errors="replace")
-        return await _cascada_texto(
-            texto, ConfidenceSource.XML, extract_from_text, exigir_items=True
-        )
+        return await _desde_cfdi(content, extract_from_text)
 
     if file_type != "pdf":
         raise ExtractionUnavailable(f"tipo de archivo no soportado: {file_type!r}")

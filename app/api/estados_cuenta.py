@@ -64,11 +64,36 @@ async def previsualizar_estado(
     bancos = await bancos_service.listar_bancos(db)
     banco = bancos_service.detectar_banco(cabecera, bancos)
     if banco is None:
+        # "No se reconoce el banco" y "el banco esta dado de baja" son dos
+        # situaciones con acciones opuestas: registrar uno nuevo o reactivar el
+        # que ya existe. El mensaje viejo decia "registre el banco" delante de un
+        # catalogo que ya lo tenia, y quien lo leia no podia seguirlo.
+        todos = await bancos_service.listar_bancos(db, incluir_inactivos=True)
+        mencionados = bancos_service.bancos_mencionados(cabecera, todos)
+        if len(mencionados) == 1 and not mencionados[0].activo:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El documento es de {mencionados[0].nombre}, que esta dado de "
+                    "baja en el catalogo de bancos. Reactívelo en Bancos y cuentas "
+                    "para leer este estado; sus cuentas y movimientos se conservan."
+                ),
+            )
+        if len(mencionados) > 1:
+            nombres = ", ".join(b.nombre for b in mencionados)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El documento nombra varios bancos registrados ({nombres}). Un "
+                    "estado de cuenta no puede ser de dos bancos: revise los alias "
+                    "del catalogo antes de leerlo."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "No se reconoce en el documento un banco registrado, o hay varios "
-                "posibles. Registre el banco y sus alias antes de leer este estado."
+                "No se reconoce en el documento un banco registrado. Registrelo, "
+                "con sus alias, antes de leer este estado."
             ),
         )
 
@@ -81,6 +106,32 @@ async def previsualizar_estado(
         banco=banco, cuentas=cuentas, texto=texto
     )
     if not candidatos:
+        # Mismo defecto que arriba, un nivel mas abajo: la cuenta puede existir
+        # y estar dada de baja. "No nombra ninguna cuenta registrada" delante de
+        # una cuenta registrada manda a crear un duplicado.
+        todas = [
+            c
+            for c in await bancos_service.listar_cuentas(
+                db, empresa, incluir_inactivas=True
+            )
+            if c.banco_id == banco.id and not c.activa
+        ]
+        inactivas, _ = lector.candidatos_de_documento(
+            banco=banco, cuentas=todas, texto=texto
+        )
+        if inactivas:
+            cuentas_legibles = ", ".join(
+                c.cuenta_numero_masked or f"terminada en {c.ultimos4}"
+                for c in inactivas
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El documento nombra la cuenta {cuentas_legibles} de "
+                    f"{banco.nombre}, que esta dada de baja. Reactívela en Bancos y "
+                    "cuentas para leer este estado; sus movimientos se conservan."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(

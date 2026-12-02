@@ -55,6 +55,21 @@ class Settings(BaseSettings):
     # que no tener explicacion, y la funcion nueva no debe cambiar el escaneo.
     IA_ASISTIDA_HABILITADA: bool = False
 
+    # --- Escudo del SAT (paso 5) -----------------------------------------
+    #
+    # Dos comprobaciones con naturalezas distintas: la lista 69-B es local y
+    # determinista, el estado del CFDI es un servicio de red. Se pueden apagar
+    # juntas, y apagadas no bloquean nada.
+    #
+    # `SAT_CFDI_STATUS_TIMEOUT` es corto a proposito: la validacion corre en el
+    # camino de la captura y no puede convertir un escaneo de 40 archivos en
+    # 40 timeouts de 30 s. Un folio que no responde a tiempo queda
+    # `DESCONOCIDO`, que el gate trata como "no verificado" y no como vigente.
+    SAT_VALIDACION_HABILITADA: bool = True
+    SAT_EFOS_PATH: str = ""
+    SAT_CFDI_STATUS_URL: str = ""
+    SAT_CFDI_STATUS_TIMEOUT: float = 3.0
+
     # AI Settings
     AI_ENABLED: bool = True
     OPENAI_API_KEY: str | None = None

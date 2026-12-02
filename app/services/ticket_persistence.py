@@ -33,6 +33,8 @@ from app.models.ticket import TicketModel
 from app.services.accuracy_service import en_muestra
 from app.services.confidence_gate import compute_source_hash, gate_ticket
 from app.services.document_service import guardar_documento
+from app.services.deducibilidad_mx import evaluar_deducibilidad
+from app.services.sat_validator import errores_de_validacion, evaluar_riesgo_sat
 from app.services.duplicados_service import (
     buscar_duplicados_fiscales,
     calcular_hash_del_ticket,
@@ -128,6 +130,16 @@ async def persistir_extraccion(
     # leido con regex aparecia como lectura de modelo. Sin esa verdad no hay
     # forma de medir la exactitud de la IA, porque se promedia la IA con un
     # regex que casi nunca falla.
+    # El escudo del SAT se consulta ANTES del gate y con la empresa ya resuelta.
+    # Un fallo de red no lanza: `evaluar_riesgo_sat` devuelve lo que sabe, y lo
+    # que no sabe se escribe como `cfdi_status_no_verificado` para que el
+    # automatismo no responda por un folio que nadie confirmo.
+    riesgo_sat = await evaluar_riesgo_sat(
+        rfc_emisor=extracted.provider_tax_id,
+        uuid_fiscal=extracted.uuid_fiscal,
+        total=str(extracted.total_amount),
+    )
+
     decision = gate_ticket(
         provider_name=extracted.provider_name,
         total_amount=extracted.total_amount,
@@ -144,8 +156,34 @@ async def persistir_extraccion(
         ieps_amount=extracted.ieps_amount,
         confidence=extracted.confidence,
         source=extracted.confidence_source,
+        # El 69-B y el CFDI cancelado caen como checks rotos: nunca AUTO_APROBADO.
+        sat_errors=errores_de_validacion(riesgo_sat),
     )
     source_hash = compute_source_hash(content)
+
+    # La decision fiscal se toma con lo que el comprobante declara, no con lo
+    # que el gate opino de la lectura. Son dos preguntas distintas: un ticket
+    # perfectamente leido puede ser NO_DEDUCIBLE por pagarse en efectivo, y uno
+    # que el gate mando a revision puede ser DEDUCIBLE si trae CFDI y se pago
+    # con tarjeta. Mezclarlas haria que la cola de revision y el reporte de
+    # pendientes de facturar dijeran cosas contradictorias sobre el mismo papel.
+    #
+    # `tiene_cfdi` mira el folio fiscal del timbre, no `confidence_source`:
+    # un XML que no era CFDI cae a la cascada de texto conservando el origen
+    # `xml`, y contar eso como factura afirmaria algo que el SAT no respalda.
+    deducibilidad = evaluar_deducibilidad(
+        total=extracted.total_amount,
+        forma_pago=extracted.forma_pago_sat,
+        tiene_cfdi=extracted.uuid_fiscal is not None,
+        conceptos=extracted.items or (),
+    )
+    if deducibilidad.motivos:
+        logger.info(
+            "ticket %s con deducibilidad %s: %s",
+            extracted.provider_name,
+            deducibilidad.estado.value,
+            ", ".join(deducibilidad.motivos),
+        )
 
     # Idempotencia de carga masiva: el mismo archivo no crea dos tickets.
     #
@@ -196,6 +234,13 @@ async def persistir_extraccion(
         # mismo comercio, fecha y total.
         identificacion_fiscal=extracted.identificacion_fiscal,
         folio=extracted.folio,
+        # Los datos del CFDI, tal como los declaro el XML. `None` en toda la
+        # ruta OCR y en la manual: no es "no se pudo leer", es "no hay CFDI".
+        uuid_fiscal=extracted.uuid_fiscal,
+        uso_cfdi=extracted.uso_cfdi,
+        metodo_pago_sat=extracted.metodo_pago_sat,
+        forma_pago_sat=extracted.forma_pago_sat,
+        estado_deducibilidad=deducibilidad.estado.value,
         # Los importes pasan por `_al_rango_de_la_columna`. Ver la razon entera
         # en esa funcion: el problema que evita NO es un total equivocado, es un
         # **comprobante perdido en silencio**.

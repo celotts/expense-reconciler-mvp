@@ -9,6 +9,7 @@ from app.api.caja_chica import router as caja_chica_router
 from app.api.categorias import router as categorias_router
 from app.api.duplicados import router as duplicados_router
 from app.api.companies import router as companies_router
+from app.api.copiloto import router as copiloto_router
 from app.api.dashboard import router as dashboard_router
 from app.api.inventario import router as inventario_router
 from app.api.ia_asistida import router as ia_asistida_router
@@ -87,6 +88,15 @@ api_router.include_router(
 api_router.include_router(
     ia_asistida_router,
     prefix="/ia-asistida",
+    tags=["IA asistida"],
+    dependencies=PROTEGIDOS,
+)
+# El copiloto contable: pregunta en espanol y responde con una consulta
+# predefinida. Es de solo lectura y su POST esta declarado como tal en la
+# guardia; igual que el explicador, resuelve la empresa dentro del endpoint.
+api_router.include_router(
+    copiloto_router,
+    prefix="/ia",
     tags=["IA asistida"],
     dependencies=PROTEGIDOS,
 )

@@ -3359,6 +3359,50 @@ Verificación: `tests/unit/test_estado_cuenta.py`, `tests/integration/test_estad
 
 ---
 
+## CFDI 4.0, deducibilidad, escudo SAT y copiloto: lo que se decidió
+
+**MEDIDO/IMPLEMENTADO 2026-12-01.** Seis pasos seguidos, cada uno con sus pruebas antes de
+pasar al siguiente. Lo que sigue no es una lista de features: son las decisiones que
+impiden que el automatismo afirme más de lo que sostiene.
+
+- **El XML se lee con `defusedxml`, no con `ElementTree`.** Un CFDI llega de fuera;
+  `ElementTree` expande entidades externas (XXE) y acepta bombas de expansión (Billion
+  Laughs). El parser (`app/services/cfdi_parser.py`) extrae los campos 4.0 con `Decimal`
+  cuantizado. No pasa por OCR ni por el modelo: `confidence=1.0` y
+  `confidence_source=xml` son honestos porque no hay lectura probabilística.
+- **`tiene_cfdi` se decide con `uuid_fiscal`, no con `confidence_source`.** Un XML que no
+  es CFDI cae a la cascada de texto y conserva el origen `xml`; si se usara el origen para
+  contar facturas, un XML cualquiera entraría como comprobante fiscal.
+- **La deducibilidad es determinista y vive fuera del gate.** Efectivo con total
+  **estrictamente mayor** a `$2,000.00` no deduce; gasolina en efectivo no deduce a ningún
+  monto; sin XML queda `PENDIENTE_FACTURA`. El borde se prueba en `2000.00` (deduce) y
+  `2000.01` (no). Una `forma_pago` ausente **no** se asume efectivo.
+- **El escudo SAT separa hechos de decisión.** `sat_validator.py` devuelve hechos y el gate
+  recibe `sat_errors` ya calculados; el gate no hace red. `DESCONOCIDO` no impide guardar
+  ni conciliar, pero impide `AUTO_APROBADO` cuando hay `uuid_fiscal`. La lista 69-B vacía
+  significa lista vacía (no acusación inventada) y una URL de estado vacía significa no
+  preguntar (estado `DESCONOCIDO`, nunca `VIGENTE`). `gate_manual_ticket` no recibe el
+  escudo: una persona con el papel en la mano es la respuesta.
+- **El copiloto no escribe SQL ni elige la consulta.** `elegir_consulta` mapea palabras
+  clave a una lista cerrada y cada consulta lleva `company_id` desde la cabecera
+  `X-Company-ID`; un `company_id` en el cuerpo es 422. El modelo solo redacta sobre los
+  números calculados, y si cita uno que no estaba (`_numeros_de`), la respuesta se
+  descarta. Sin IA se conservan los datos calculados: el valor está en la consulta
+  filtrada, no en el texto.
+
+**Lo que no se afirma:** el parser no inventa campos que el CFDI no trae; una retención
+ausente no se completa con cero; y el copiloto no responde preguntas fuera del catálogo —
+devuelve `no_entendida` con la lista de lo que sí se puede preguntar. Es una limitación
+declarada, no un fallo que se descubra en producción.
+
+**Migración y contrato.** `0032_cfdi_y_deducibilidad.sql` agrega las cinco columnas, el
+`CHECK` de `estado_deducibilidad` y dos índices; `init.sql` la espeja. `TicketResponse` y
+`front/src/types/api.ts` declaran los mismos cinco campos (lo vigila
+`test_contract_sync.py`). Verificación: 91 pruebas nuevas en siete archivos, más la
+colección de Insomnia regenerada (**134 peticiones, 23 carpetas**).
+
+---
+
 ## Arreglados en el pasado (no reabrir)
 - **El trigger de stock negativo contaba con el signo equivocado**, y la defensa no
   bloqueaba la salida que dejaba el inventario en negativo — punto 26.

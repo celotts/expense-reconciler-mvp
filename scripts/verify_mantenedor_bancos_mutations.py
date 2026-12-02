@@ -2,12 +2,17 @@
 """Mutaciones del alta de cuentas del lado del navegador.
 
 `npm run verify:bancos` mira el HTML del formulario real, no el texto del
-codigo. Aqui se quitan cuatro decisiones y se exige que el verificador muera:
+codigo. Aqui se quitan siete decisiones y se exige que el verificador muera:
 
 - sin la opcion vacia, el banco parece elegido pero el cuerpo lleva `''`;
 - sin la alerta dentro del formulario, el 422 queda detras del modal;
 - sin la guardia de `banco_id`, se gasta una peticion que ya se sabe que da 422;
-- sin `required`, el navegador deja enviar el formulario incompleto.
+- sin `required`, el navegador deja enviar el formulario incompleto;
+- al editar, exigir el numero que el servidor no devuelve hace imposible
+  cambiar solo el alias;
+- al editar, dejar mover la cuenta de banco es registrar otra cuenta;
+- sin el placeholder, el campo vacio no dice que conserva el numero actual y
+  se lee como "borrar".
 
 Uso:  python3 scripts/verify_mantenedor_bancos_mutations.py
 Salida: 0 si toda mutacion muere, 1 si alguna sobrevive o quedo obsoleta.
@@ -36,13 +41,28 @@ MUTACIONES: list[tuple[str, str, str]] = [
     ),
     (
         "un cuerpo con banco vacio se envia igual al servidor",
-        "  if (!datos.banco_id) return 'Seleccione un banco antes de registrar la cuenta.';\n",
+        "  if (modo === 'crear' && !datos.banco_id) return 'Seleccione un banco antes de registrar la cuenta.';\n",
         "",
     ),
     (
         "el navegador deja de bloquear el formulario incompleto",
         "        required\n      />\n      <Input label=\"Alias\"",
         "      />\n      <Input label=\"Alias\"",
+    ),
+    (
+        "la edicion vuelve a exigir el numero que no se puede precargar",
+        "        required={!editando}\n",
+        "        required\n",
+    ),
+    (
+        "la edicion deja mover la cuenta de banco",
+        "        disabled={editando}\n",
+        "        disabled={false}\n",
+    ),
+    (
+        "el formulario deja de decir que vacio conserva el numero",
+        "        placeholder={editando ? `Dejar en blanco para conservar ${numeroActual ?? 'el actual'}` : undefined}\n",
+        "",
     ),
 ]
 

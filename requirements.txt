@@ -113,3 +113,4 @@ fpdf2>=2.7.9
 # imagen caia en un except silencioso (docs/known-issues.md 6). La wheel trae
 # la libreria nativa, no hace falta apt-get.
 pillow-heif>=0.18.0
+defusedxml>=0.7.1

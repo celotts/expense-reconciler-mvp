@@ -50,7 +50,13 @@ const VACIA: CuentaCreate = {
   banco_id: '', alias: '', numero_cuenta: '', clabe: '',
 };
 
-function pintar(cuentaForm: CuentaCreate, error: string | null, submitting = false): string {
+function pintar(
+  cuentaForm: CuentaCreate,
+  error: string | null,
+  submitting = false,
+  modo: 'crear' | 'editar' = 'crear',
+  numeroActual?: string | null,
+): string {
   return renderToStaticMarkup(
     React.createElement(FormularioCuenta, {
       bancos: BANCOS,
@@ -60,6 +66,8 @@ function pintar(cuentaForm: CuentaCreate, error: string | null, submitting = fal
       submitting,
       onSubmit: (e: React.FormEvent) => e.preventDefault(),
       onCancel: () => undefined,
+      modo,
+      numeroActual,
     }),
   );
 }
@@ -107,6 +115,48 @@ comprobar('banco vacio se dice antes de enviar', validarCuenta({ ...base, banco_
 comprobar('alias vacio se dice antes de enviar', validarCuenta({ ...base, alias: '  ' })?.includes('alias') ?? false);
 comprobar('numero corto se dice antes de enviar', validarCuenta({ ...base, numero_cuenta: '12' })?.includes('4 caracteres') ?? false);
 comprobar('clabe larga se dice antes de enviar', validarCuenta({ ...base, clabe: '1'.repeat(19) })?.includes('18 caracteres') ?? false);
+
+// --- Edicion: corregir el numero sin borrarlo ---------------------------------
+// El servidor solo devuelve la mascara, asi que el campo NO se puede precargar.
+// Vacio significa "conservar": si el formulario lo exigiera, no se podria
+// cambiar solo el alias, y si mandara la mascara como numero inventaria una
+// cuenta nueva.
+const editando: CuentaCreate = {
+  banco_id: base.banco_id,
+  alias: 'Cuenta principal',
+  numero_cuenta: '',
+  clabe: '',
+};
+const htmlEditar = pintar(editando, null, false, 'editar', '******6789');
+const inicioSelectEditar = htmlEditar.indexOf('<select');
+const selectEditar = htmlEditar.slice(
+  inicioSelectEditar,
+  htmlEditar.indexOf('</select>', inicioSelectEditar),
+);
+comprobar('al editar, el banco no se puede cambiar', selectEditar.includes('disabled=""'));
+comprobar(
+  'el campo del numero dice que vacio conserva el actual',
+  htmlEditar.includes('Dejar en blanco para conservar ******6789'),
+);
+comprobar('el boton dice Guardar cambios, no Registrar', htmlEditar.includes('Guardar cambios'));
+// `required` sobre el formulario entero no dice nada (alias y select lo
+// llevan). Se mira SOLO la etiqueta del input del numero, localizada por su
+// placeholder; si no se encuentra, el caso no se ejecuta y el check falla.
+const iPlaceholder = htmlEditar.indexOf('Dejar en blanco para conservar');
+const iInputNumero = htmlEditar.lastIndexOf('<input', iPlaceholder);
+const tagNumero = iInputNumero < 0
+  ? ''
+  : htmlEditar.slice(iInputNumero, htmlEditar.indexOf('>', iInputNumero) + 1);
+comprobar(
+  'el numero NO es requerido al editar (vacio = conservar)',
+  tagNumero !== '' && !tagNumero.includes('required'),
+);
+comprobar('un cuerpo de edicion con el numero vacio es valido',
+  validarCuenta(editando, 'editar') === null);
+comprobar('un numero corto al editar se dice antes de enviar',
+  validarCuenta({ ...editando, numero_cuenta: '12' }, 'editar')?.includes('4 dígitos') ?? false);
+comprobar('el banco vacio no bloquea una edicion',
+  validarCuenta({ ...editando, banco_id: '' }, 'editar') === null);
 
 // El componente de alerta no inventa mensajes: sin mensaje no pinta nada.
 comprobar('la alerta sin mensaje no pinta nada', renderToStaticMarkup(

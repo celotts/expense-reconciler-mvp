@@ -45,9 +45,22 @@ class CuentaCreate(CuentaBase):
 
 
 class CuentaUpdate(BaseModel):
+    """Campos corregibles de una cuenta.
+
+    `numero_cuenta` SI se puede corregir: un typo al registrarla hacia que el
+    estado de cuenta nunca coincidiera y no habia forma de arreglarlo sin crear
+    otra cuenta (y dejar la vieja apuntando a los movimientos ya importados).
+    Lo que NO se puede mover es `banco_id`: la cuenta se identifica por su
+    banco y su numero, y cambiarla de banco es registrar otra cuenta.
+
+    El numero se vuelve a enmascarar y a recalcular `ultimos4` en el servicio;
+    el cliente nunca manda el numero completo de vuelta.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     alias: str | None = Field(None, min_length=1, max_length=80)
+    numero_cuenta: str | None = Field(None, min_length=4, max_length=40)
     clabe: str | None = Field(None, max_length=18)
     activa: bool | None = None
 

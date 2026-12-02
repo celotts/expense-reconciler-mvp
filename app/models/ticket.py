@@ -9,7 +9,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.core.enums import OPEN_STATUSES, SETTLED_STATUSES, ExtractionStatus, SourceType
+from app.core.enums import (
+    OPEN_STATUSES,
+    SETTLED_STATUSES,
+    EstadoDeducibilidad,
+    ExtractionStatus,
+    SourceType,
+)
 from app.core.json_decimal import JSONConDecimal
 from app.core.time import utcnow
 
@@ -76,6 +82,14 @@ class TicketModel(Base):
         CheckConstraint(
             "spot_check_status IS NULL OR extraction_status = 'AUTO_APROBADO'",
             name="ck_tickets_spot_check_only_auto",
+        ),
+        # El estado de deducibilidad se comprueba en la base y no solo en el
+        # enum: un UPDATE a mano con una cadena inventada haria que el reporte
+        # de pendientes de facturar dejara de encontrar la fila, sin error.
+        CheckConstraint(
+            "estado_deducibilidad IN "
+            "('DEDUCIBLE', 'NO_DEDUCIBLE', 'PENDIENTE_FACTURA')",
+            name="ck_tickets_estado_deducibilidad",
         ),
         # Cola de revision: indice parcial sobre los estados abiertos. El
         # indice solo contiene lo que esta en la cola, asi que no crece con el
@@ -345,6 +359,34 @@ class TicketModel(Base):
     # Estado sincronizado desde conciliaciones: PENDIENTE / CONCILIADO / CON_DISCREPANCIA.
     estado_conciliacion: Mapped[str] = mapped_column(
         String(30), nullable=False, default="PENDIENTE"
+    )
+
+    # --- Datos fiscales del CFDI (0032) ----------------------------------
+    #
+    # Son la respuesta al documento, no una opinion sobre el. `uuid_fiscal` es
+    # el folio fiscal del TimbreFiscalDigital: sin el no hay factura, solo un
+    # XML con forma de una. `uso_cfdi` y `forma_pago_sat` se guardan como texto
+    # del catalogo SAT porque una regla fiscal tiene que poder citarlos, y
+    # `metodo_pago_sat` (PUE/PPD) no es lo mismo que `metodo_pago`, que es un
+    # campo de texto libre anterior a esta columna.
+    #
+    # `estado_deducibilidad` la calcula `deducibilidad_mx` y NUNCA el modelo.
+    # Es la cuarta maquina de estados del ticket y responde una pregunta
+    # distinta a las otras tres: si el SAT acepta el gasto con ese papel. Un
+    # ticket impecablemente leido puede ser `NO_DEDUCIBLE` por pagarse en
+    # efectivo, y un ticket `PENDIENTE` puede acabar deducible si llega la
+    # factura. Por eso `PENDIENTE_FACTURA` es el valor por omision: las filas
+    # anteriores a esta migracion no tienen CFDI, y afirmar que no son
+    # deducibles cerraria una puerta que sigue abierta.
+    uuid_fiscal: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    uso_cfdi: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    metodo_pago_sat: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    forma_pago_sat: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    estado_deducibilidad: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default=EstadoDeducibilidad.PENDIENTE_FACTURA.value,
+        server_default=EstadoDeducibilidad.PENDIENTE_FACTURA.value,
     )
 
     # Override administrativo trazable cuando el ticket cae en periodo cerrado.

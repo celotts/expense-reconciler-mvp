@@ -38,6 +38,7 @@ import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import {
   Badge, Button, Card, EmptyState, Input, Loading, Modal, Select, Table,
 } from '../components/ui';
+import { BotonAccion } from '../components/BotonAccion';
 import { dinero, fecha, fechaHora } from '../utils/format';
 
 interface CajaChicaProps {
@@ -848,7 +849,7 @@ export function CajaChica({
             />
           </div>
           <div className="flex justify-end gap-3 border-t pt-4">
-            <Button variant="ghost" onClick={() => setModalCaja(false)}>Cancelar</Button>
+            <BotonAccion accion="cancelar" onClick={() => setModalCaja(false)}>Cancelar</BotonAccion>
             <Button type="submit" disabled={procesando || !puede('crear')}>{procesando ? 'Guardando...' : 'Crear caja'}</Button>
           </div>
         </form>
@@ -962,7 +963,7 @@ export function CajaChica({
           />
 
           <div className="flex justify-end gap-3 border-t pt-4">
-            <Button variant="ghost" onClick={() => setModalMovimiento(false)}>Cancelar</Button>
+            <BotonAccion accion="cancelar" onClick={() => setModalMovimiento(false)}>Cancelar</BotonAccion>
             <Button
               type="submit"
               disabled={procesando || !puede('crear') || (movimiento.tipo === 'gasto_ticket' && duplicadoTicket?.es_duplicado === true)}

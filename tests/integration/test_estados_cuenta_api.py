@@ -115,9 +115,15 @@ class TestIdentidadDelBanco:
         assert "banco registrado" in respuesta.json()["detail"]
         assert (await db_session.scalar(select(BankTransactionModel))) is None
 
-    async def test_banco_dado_de_baja_no_se_procesa(
+    async def test_banco_dado_de_baja_dice_que_lo_reactive_y_no_que_lo_registre(
         self, async_client, catalogo, monkeypatch, db_session
     ):
+        """Un banco registrado y de baja pide REACTIVAR, no registrar un duplicado.
+
+        Medido en la app real: el catalogo tenia `Banamex` con `activo=False` y el
+        preview respondia "Registre el banco y sus alias", una instruccion que no
+        se puede seguir porque el banco ya estaba en la lista.
+        """
         catalogo["banco"].activo = False
         await db_session.commit()
         monkeypatch.setattr(
@@ -125,7 +131,44 @@ class TestIdentidadDelBanco:
         )
         respuesta = await _preview(async_client, catalogo)
         assert respuesta.status_code == 400
+        detalle = respuesta.json()["detail"]
+        assert "BBVA" in detalle
+        assert "baja" in detalle
+        assert "React" in detalle
+        assert "Registrelo" not in detalle
         assert (await db_session.scalar(select(BankTransactionModel))) is None
+
+    async def test_cuenta_dada_de_baja_dice_que_la_reactive(
+        self, async_client, catalogo, monkeypatch, db_session
+    ):
+        """La cuenta registrada y de baja tampoco se anuncia como inexistente."""
+        catalogo["cuenta"].activa = False
+        await db_session.commit()
+        monkeypatch.setattr(
+            lector, "texto_del_documento", lambda contenido, formato: (ESTADO, "pdf_texto")
+        )
+        respuesta = await _preview(async_client, catalogo)
+        assert respuesta.status_code == 400
+        detalle = respuesta.json()["detail"]
+        assert "**6789" in detalle
+        assert "baja" in detalle
+        assert "React" in detalle
+        assert "ninguna cuenta registrada" not in detalle
+        assert (await db_session.scalar(select(BankTransactionModel))) is None
+
+    async def test_un_solo_banco_no_registrado_no_se_reporta_como_varios(
+        self, async_client, catalogo, monkeypatch
+    ):
+        """El mensaje viejo mezclaba "no existe" y "hay varios" en una frase."""
+        texto = ESTADO.replace("BBVA BANCOMER", "BANCO FANTASMA")
+        monkeypatch.setattr(
+            lector, "texto_del_documento", lambda contenido, formato: (texto, "pdf_texto")
+        )
+        respuesta = await _preview(async_client, catalogo)
+        assert respuesta.status_code == 400
+        detalle = respuesta.json()["detail"]
+        assert "banco registrado" in detalle
+        assert "varios" not in detalle
 
     async def test_banco_solo_en_un_concepto_no_identifica_el_documento(
         self, async_client, catalogo, monkeypatch, db_session
@@ -390,6 +433,64 @@ class TestCatalogo:
             },
         )
         assert respuesta.status_code == 409
+
+    async def test_corregir_el_numero_recalcula_los_ultimos_cuatro(
+        self, async_client, catalogo
+    ):
+        """Un typo al registrar la cuenta hacia que el estado no coincidiera nunca.
+
+        `ultimos4` NO se puede quedar con el valor viejo: es lo que el lector
+        compara contra el documento cuando no viene el numero completo, asi que
+        una cuenta con dos identidades distintas nunca vuelve a coincidir y
+        tampoco se puede comprobar que la correccion sirvio.
+        """
+        respuesta = await async_client.patch(
+            f"/api/v1/bancos/cuentas/{catalogo['cuenta'].id}",
+            headers=_headers(catalogo),
+            json={"numero_cuenta": "99998888"},
+        )
+        assert respuesta.status_code == 200, respuesta.text
+        cuerpo = respuesta.json()
+        assert cuerpo["ultimos4"] == "8888"
+        # La mascara mide lo que mide el numero: 8 digitos -> 4 asteriscos.
+        assert cuerpo["numero_cuenta_masked"] == "****8888"
+        assert "99998888" not in respuesta.text
+
+    async def test_patch_sin_numero_conserva_el_actual(
+        self, async_client, catalogo
+    ):
+        """Solo se manda lo que cambia: `exclude_unset`, no `exclude_none`."""
+        respuesta = await async_client.patch(
+            f"/api/v1/bancos/cuentas/{catalogo['cuenta'].id}",
+            headers=_headers(catalogo),
+            json={"alias": "Nomina"},
+        )
+        assert respuesta.status_code == 200, respuesta.text
+        cuerpo = respuesta.json()
+        assert cuerpo["alias"] == "Nomina"
+        assert cuerpo["ultimos4"] == "6789"
+
+    async def test_corregir_a_un_numero_ya_registrado_da_409(
+        self, async_client, catalogo
+    ):
+        """Dos cuentas con el mismo numero en la empresa no son dos verdades."""
+        otra = await async_client.post(
+            "/api/v1/bancos/cuentas",
+            headers=_headers(catalogo),
+            json={
+                "banco_id": str(catalogo["banco"].id),
+                "alias": "Secundaria",
+                "numero_cuenta": "55554444",
+            },
+        )
+        assert otra.status_code == 201, otra.text
+        respuesta = await async_client.patch(
+            f"/api/v1/bancos/cuentas/{catalogo['cuenta'].id}",
+            headers=_headers(catalogo),
+            json={"numero_cuenta": "55554444"},
+        )
+        assert respuesta.status_code == 409
+        assert "ya esta registrada" in respuesta.json()["detail"]
 
     async def test_cuenta_dada_de_baja_no_se_confirma(
         self, async_client, catalogo, monkeypatch

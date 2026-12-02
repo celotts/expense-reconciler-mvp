@@ -613,7 +613,14 @@ def requiere_rol(*roles: RolEmpresa):
 
 # POST que son una consulta, no una escritura. Estar aqui no habilita nada: la
 # ruta sigue pidiendo token y, si corresponde, empresa activa.
-_RUTAS_DE_SOLO_LECTURA = frozenset({"/api/v1/duplicados/buscar"})
+_RUTAS_DE_SOLO_LECTURA = frozenset({
+    "/api/v1/duplicados/buscar",
+    # El copiloto es un POST porque lleva una pregunta en el cuerpo, no porque
+    # escriba algo: el modelo no toca la base y la unica consulta la arma el
+    # servidor. Sin esta linea la guardia lo clasificaba como CREAR y un
+    # `viewer` no podia preguntar.
+    "/api/v1/ia/consultar",
+})
 
 # Las puertas que LEEN papel y escriben resultado. No son todas las rutas de
 # `/scan`: `GET /scan/config` y `GET /scan/ocr` tienen que seguir contestando en

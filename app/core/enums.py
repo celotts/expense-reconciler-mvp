@@ -87,6 +87,30 @@ ESTADOS_DE_AUTORIZACION_DECIDIDOS = (
 )
 
 
+class EstadoDeducibilidad(str, Enum):
+    """Si el gasto se puede deducir ante el SAT, segun el comprobante.
+
+    Es una cuarta pregunta, distinta de las tres de arriba:
+
+    | enum | pregunta |
+    |---|---|
+    | `ExtractionStatus` | como se leyo el papel |
+    | `MatchStatus` | si cuadra con el banco |
+    | `EstadoAutorizacion` | si una persona lo autorizo |
+    | `EstadoDeducibilidad` | si el SAT acepta el gasto |
+
+    `PENDIENTE_FACTURA` no es un "no": es un "todavia no se puede responder".
+    Un ticket de caja chica sin CFDI puede acabar siendo deducible si el
+    proveedor emite la factura despues; decir `NO_DEDUCIBLE` ahi cerraria una
+    puerta que sigue abierta. La lista de pendientes es justamente la que
+    permite pedir esas facturas a tiempo.
+    """
+
+    DEDUCIBLE = "DEDUCIBLE"
+    NO_DEDUCIBLE = "NO_DEDUCIBLE"
+    PENDIENTE_FACTURA = "PENDIENTE_FACTURA"
+
+
 class ConfidenceSource(str, Enum):
     """De donde salio el dato, para auditar que tan confiable es."""
 

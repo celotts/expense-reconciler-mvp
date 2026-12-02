@@ -791,6 +791,22 @@ class TicketExtractionResult(BaseModel):
     link_facturacion: str | None = None
     hash_duplicado: str | None = None
 
+    # --- Datos fiscales que solo un CFDI puede afirmar (0032) ------------
+    #
+    # Van aqui y no en `schemas/ticket.py`, por la leccion de `ieps_amount`:
+    # esta es la clase que consume el escaner y la persistencia. Un campo que
+    # solo se agrega al schema de la API viaja en la respuesta y se pierde
+    # antes de llegar a la fila.
+    #
+    # `uuid_fiscal` es la prueba de que hay factura. Los otros cuatro son los
+    # datos del catalogo SAT que la decision fiscal necesita citar, y
+    # `metodo_pago_sat` NO es `metodo_pago`: el segundo es texto libre de la
+    # ruta OCR, el primero es PUE/PPD declarado en el XML.
+    uuid_fiscal: str | None = None
+    uso_cfdi: str | None = None
+    metodo_pago_sat: str | None = None
+    forma_pago_sat: str | None = None
+
     @field_validator("raw_text")
     @classmethod
     def _topa_raw_text(cls, v: str) -> str:

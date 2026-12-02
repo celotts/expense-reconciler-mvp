@@ -15,6 +15,7 @@ import {
   alternarOrden, type OrdenTabla,
 } from '../components/ui';
 import { usePermisos } from '../contextos/EmpresaContexto';
+import { BotonAccion } from '../components/BotonAccion';
 import {
   tiposGastoApi, type TipoGasto, type TipoGastoCreate,
 } from '../services/tiposGasto';
@@ -23,14 +24,24 @@ type Forma = { clave: string; nombre: string; variable: boolean };
 
 const VACIO: Forma = { clave: '', nombre: '', variable: true };
 
-export function Categorias() {
+/** `itemsIniciales` / `totalInicial` existen para el verificador de pantalla.
+ *
+ *  `renderToStaticMarkup` no corre `useEffect`, asi que sin estas props la
+ *  pantalla se queda en `Cargando...` y no se puede mirar el HTML de la tabla.
+ *  En la aplicacion se monta sin props y las filas llegan del servidor. Es el
+ *  mismo patron que `Mantenimiento.tsx` y `Cierre.tsx`.
+ */
+export function Categorias({ itemsIniciales = null, totalInicial = 0 }: {
+  itemsIniciales?: TipoGasto[] | null;
+  totalInicial?: number;
+} = {}) {
   const { puede } = usePermisos();
-  const [items, setItems] = useState<TipoGasto[]>([]);
-  const [total, setTotal] = useState(0);
+  const [items, setItems] = useState<TipoGasto[]>(itemsIniciales ?? []);
+  const [total, setTotal] = useState(totalInicial);
   const [pagina, setPagina] = useState(0);
   const [incluirInactivas, setIncluirInactivas] = useState(false);
   const [orden, setOrden] = useState<OrdenTabla | undefined>({ campo: 'nombre', direccion: 'asc' });
-  const [cargando, setCargando] = useState(true);
+  const [cargando, setCargando] = useState(itemsIniciales === null);
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<TipoGasto | 'nueva' | null>(null);
   const [forma, setForma] = useState<Forma>(VACIO);
@@ -156,9 +167,14 @@ export function Categorias() {
                   key: 'acciones', header: 'Acciones',
                   render: (t: TipoGasto) => puede('administrar') && (
                     <div className="flex gap-2">
-                      <Button variant="ghost" size="sm" onClick={() => abrir(t)}>Editar</Button>
+                      {/* El color no se elige aqui: `BotonAccion` traduce
+                          "editar" a ambar y "dar de baja" a rojo, las mismas
+                          dos clases que usa el resto del front. En una columna
+                          de acciones, un boton transparente se lee como un dato
+                          mas de la fila y no dice cual la retira. */}
+                      <BotonAccion accion="editar" size="sm" onClick={() => abrir(t)}>Editar</BotonAccion>
                       {t.activo && t.gastos + t.productos === 0 && (
-                        <Button variant="ghost" size="sm" onClick={() => darDeBaja(t)}>Dar de baja</Button>
+                        <BotonAccion accion="dar-de-baja" size="sm" onClick={() => darDeBaja(t)}>Dar de baja</BotonAccion>
                       )}
                     </div>
                   ),

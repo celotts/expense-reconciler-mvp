@@ -476,6 +476,16 @@ class TicketResponse(BaseModel):
     folio: str | None = None
     metodo_pago: str | None = None
     link_facturacion: str | None = None
+    # Datos fiscales del CFDI (0032). `None` en toda la ruta OCR y manual: no
+    # es un fallo de lectura, es que el comprobante no es una factura.
+    uuid_fiscal: str | None = None
+    uso_cfdi: str | None = None
+    metodo_pago_sat: str | None = None
+    forma_pago_sat: str | None = None
+    # Veredicto fiscal calculado por el servidor. Viaja en la lectura para que
+    # el reporte de pendientes y la pantalla del ticket no tengan que
+    # recalcularlo con una segunda implementacion de la regla.
+    estado_deducibilidad: str | None = None
     # Huella de negocio calculada en servidor (no editable por cliente).
     hash_duplicado: str | None = None
     # Aviso calculado por el servidor al persistir. No es un veredicto: dice que

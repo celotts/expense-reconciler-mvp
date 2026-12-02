@@ -4,12 +4,13 @@ import {
   type BankTransaction, type BankTransactionCreate,
   type BankTransactionRow, type ConciliacionCajaResponse,
   type Banco, type BancoCreate, type CuentaBancaria, type CuentaCreate,
-  type EstadoCuentaPreview, type FilaConfirmada,
+  type CuentaUpdate, type EstadoCuentaPreview, type FilaConfirmada,
 } from '../services/api';
 import {
   Button, Input, Select, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload,
   Paginacion, POR_PAGINA, alternarOrden, type OrdenTabla,
 } from '../components/ui';
+import { BotonAccion } from '../components/BotonAccion';
 import { fecha } from '../utils/format';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
@@ -19,10 +20,22 @@ import { cajaChicaApi, type CajaChica } from '../services/cajaChica';
 /** Los cuatro 422 que puede devolver `CuentaCreate`, dichos antes de gastar la
  * peticion. El servidor sigue siendo la autoridad: esto solo evita enviar un
  * cuerpo que ya sabemos que va a ser rechazado, y dice por que. */
-export function validarCuenta(datos: CuentaCreate): string | null {
-  if (!datos.banco_id) return 'Seleccione un banco antes de registrar la cuenta.';
+export function validarCuenta(
+  datos: CuentaCreate,
+  modo: 'crear' | 'editar' = 'crear',
+): string | null {
+  if (modo === 'crear' && !datos.banco_id) return 'Seleccione un banco antes de registrar la cuenta.';
   if (!datos.alias.trim()) return 'Escriba un alias para la cuenta.';
-  if (datos.numero_cuenta.trim().length < 4) return 'El número de cuenta debe tener al menos 4 caracteres.';
+  // En edicion el numero puede venir vacio: significa "conservar el actual".
+  // El servidor no devuelve el numero completo, solo la mascara, asi que no se
+  // puede precargar. Mandar la mascara como numero seria peor que no mandarlo.
+  if (modo === 'crear' && datos.numero_cuenta.trim().length < 4) {
+    return 'El número de cuenta debe tener al menos 4 caracteres.';
+  }
+  if (modo === 'editar' && datos.numero_cuenta.trim()) {
+    const digitos = datos.numero_cuenta.replace(/\D/g, '');
+    if (digitos.length < 4) return 'El número de cuenta debe tener al menos 4 dígitos.';
+  }
   if (datos.clabe && datos.clabe.trim().length > 18) return 'La CLABE no puede tener más de 18 caracteres.';
   return null;
 }
@@ -49,6 +62,8 @@ export function FormularioCuenta({
   submitting,
   onSubmit,
   onCancel,
+  modo = 'crear',
+  numeroActual,
 }: {
   bancos: Banco[];
   cuentaForm: CuentaCreate;
@@ -57,7 +72,11 @@ export function FormularioCuenta({
   submitting: boolean;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
+  modo?: 'crear' | 'editar';
+  /** Mascara del numero guardado, solo para decir que se conserva si se deja vacio. */
+  numeroActual?: string | null;
 }) {
+  const editando = modo === 'editar';
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <AvisoErrorDelModal mensaje={error} />
@@ -67,24 +86,41 @@ export function FormularioCuenta({
         onChange={e => onChange({ ...cuentaForm, banco_id: e.target.value })}
         options={[
           { value: '', label: 'Seleccione un banco' },
-          ...bancos.filter((b) => b.activo).map((b) => ({ value: b.id, label: b.nombre })),
+          // En edicion se incluye el banco actual aunque este dado de baja: si
+          // no, el selector mostraria el primer banco como elegido y guardaria
+          // una cuenta en un banco que nadie eligio.
+          ...bancos
+            .filter((b) => b.activo || b.id === cuentaForm.banco_id)
+            .map((b) => ({ value: b.id, label: b.nombre })),
         ]}
+        disabled={editando}
         required
       />
       <Input label="Alias" value={cuentaForm.alias} onChange={e => onChange({ ...cuentaForm, alias: e.target.value })} required />
       <Input
-        label="Número de cuenta"
+        label={editando ? 'Número de cuenta (corregir)' : 'Número de cuenta'}
         value={cuentaForm.numero_cuenta}
         onChange={e => onChange({ ...cuentaForm, numero_cuenta: e.target.value })}
-        required
+        placeholder={editando ? `Dejar en blanco para conservar ${numeroActual ?? 'el actual'}` : undefined}
+        required={!editando}
       />
-      <Input label="CLABE (opcional)" value={cuentaForm.clabe ?? ''} onChange={e => onChange({ ...cuentaForm, clabe: e.target.value })} />
+      {editando && (
+        <p className="text-sm text-gray-600">
+          El servidor nunca devuelve el número completo, así que no se puede precargar.
+          Escriba el número correcto solo si hay que corregirlo; el listado volverá a mostrar
+          los últimos cuatro dígitos nuevos. El banco no se puede cambiar: para eso registre
+          otra cuenta y dé de baja esta.
+        </p>
+      )}
+      <Input label="CLABE (opcional)" value={cuentaForm.clabe ?? ''} onChange={e => onChange({ ...cuentaForm, clabe: e.target.value })} placeholder={editando ? 'Dejar en blanco para conservar la actual' : undefined} />
       <p className="text-sm text-gray-600">
         El número completo y la CLABE se usan para cotejar el estado y nunca se muestran en el listado.
       </p>
       <div className="flex justify-end gap-3 pt-4 border-t">
         <Button variant="secondary" type="button" onClick={onCancel}>Cancelar</Button>
-        <Button type="submit" disabled={submitting}>{submitting ? 'Guardando...' : 'Registrar'}</Button>
+        <Button type="submit" disabled={submitting}>
+          {submitting ? 'Guardando...' : editando ? 'Guardar cambios' : 'Registrar'}
+        </Button>
       </div>
     </form>
   );
@@ -129,10 +165,14 @@ export function BankTransactions() {
   const [procesandoEstado, setProcesandoEstado] = useState(false);
   const [showBancoModal, setShowBancoModal] = useState(false);
   const [bancoForm, setBancoForm] = useState<BancoCreate>({ nombre: '', alias: '' });
+  // `null` = alta; un banco = edicion. El mismo modal sirve para las dos cosas
+  // porque los campos son los mismos; lo que cambia es el verbo y la ruta.
+  const [bancoEditando, setBancoEditando] = useState<Banco | null>(null);
   const [showCuentaModal, setShowCuentaModal] = useState(false);
   const [cuentaForm, setCuentaForm] = useState<CuentaCreate>({
     banco_id: '', alias: '', numero_cuenta: '', clabe: '',
   });
+  const [cuentaEditando, setCuentaEditando] = useState<CuentaBancaria | null>(null);
 
   // `useCallback` no es adorno: el efecto de abajo solo debe recargar cuando
   // cambia la empresa, no en cada render. Sin el, poner `loadData` en las
@@ -171,7 +211,10 @@ export function BankTransactions() {
       return;
     }
     try {
-      const [b, c] = await Promise.all([bancosApi.listar(), bancosApi.cuentas()]);
+      // `true` en los dos: un banco o una cuenta dados de baja tienen que
+      // seguir viendose para poder reactivarlos. Sin esto, "dar de baja" los
+      // hacia desaparecer y la unica salida era la base de datos.
+      const [b, c] = await Promise.all([bancosApi.listar(true), bancosApi.cuentas(true)]);
       setBancos(b);
       setCuentas(c);
     } catch (e) {
@@ -319,39 +362,142 @@ export function BankTransactions() {
     }
   };
 
-  const handleCrearBanco = async (e: React.FormEvent) => {
+  const abrirEditarBanco = (banco: Banco) => {
+    setError(null);
+    setBancoEditando(banco);
+    setBancoForm({ nombre: banco.nombre, alias: banco.alias });
+    setShowBancoModal(true);
+  };
+
+  const cerrarModalBanco = () => {
+    setShowBancoModal(false);
+    setBancoEditando(null);
+    setBancoForm({ nombre: '', alias: '' });
+  };
+
+  const handleGuardarBanco = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       setSubmitting(true);
-      await bancosApi.crear(bancoForm);
-      setShowBancoModal(false);
-      setBancoForm({ nombre: '', alias: '' });
+      if (bancoEditando) {
+        await bancosApi.actualizar(bancoEditando.id, {
+          nombre: bancoForm.nombre,
+          alias: bancoForm.alias ?? '',
+        });
+      } else {
+        await bancosApi.crear(bancoForm);
+      }
+      cerrarModalBanco();
       await loadCatalogo();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar banco');
+      setError(err instanceof Error ? err.message : 'Error al guardar el banco');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleCrearCuenta = async (e: React.FormEvent) => {
+  // El catalogo de bancos es GLOBAL: el nombre y los alias se usan para
+  // reconocer el banco en los documentos de todas las empresas. Por eso la
+  // confirmacion lo dice antes de tocar nada, en vez de dejar creer que la
+  // baja solo afecta a la empresa activa.
+  const desactivarBanco = async (banco: Banco) => {
+    const aviso = `¿Dar de baja el banco "${banco.nombre}"?\n\n` +
+      'El catálogo de bancos es compartido: dejará de reconocerse en los documentos de todas las empresas. ' +
+      'Las cuentas y los movimientos ya importados se conservan.';
+    if (!confirm(aviso)) return;
+    try {
+      setSubmitting(true);
+      await bancosApi.desactivar(banco.id);
+      await loadCatalogo();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al dar de baja el banco');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const reactivarBanco = async (banco: Banco) => {
+    try {
+      setSubmitting(true);
+      await bancosApi.activar(banco.id);
+      await loadCatalogo();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al reactivar el banco');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const abrirEditarCuenta = (cuenta: CuentaBancaria) => {
+    setError(null);
+    setCuentaEditando(cuenta);
+    // El numero y la CLABE no se pueden precargar: el servidor solo devuelve
+    // la mascara. Vacio significa "conservar el actual", y el formulario lo
+    // dice; mandar `****6789` como numero seria inventar una cuenta.
+    setCuentaForm({ banco_id: cuenta.banco_id, alias: cuenta.alias, numero_cuenta: '', clabe: '' });
+    setShowCuentaModal(true);
+  };
+
+  const cerrarModalCuenta = () => {
+    setShowCuentaModal(false);
+    setCuentaEditando(null);
+    setCuentaForm({ banco_id: '', alias: '', numero_cuenta: '', clabe: '' });
+  };
+
+  const handleGuardarCuenta = async (e: React.FormEvent) => {
     e.preventDefault();
     // El navegador ya bloquea el `required`, pero el formulario tambien puede
     // enviarse desde codigo. Sin esta guardia el servidor responde 422 y el
     // operador no ve por que.
-    const motivo = validarCuenta(cuentaForm);
+    const motivo = validarCuenta(cuentaForm, cuentaEditando ? 'editar' : 'crear');
     if (motivo) {
       setError(motivo);
       return;
     }
     try {
       setSubmitting(true);
-      await bancosApi.crearCuenta(cuentaForm);
-      setShowCuentaModal(false);
-      setCuentaForm({ banco_id: '', alias: '', numero_cuenta: '', clabe: '' });
+      if (cuentaEditando) {
+        const cambios: CuentaUpdate = { alias: cuentaForm.alias.trim() };
+        const numero = cuentaForm.numero_cuenta.trim();
+        if (numero) cambios.numero_cuenta = numero;
+        const clabe = cuentaForm.clabe?.trim();
+        if (clabe) cambios.clabe = clabe;
+        await bancosApi.actualizarCuenta(cuentaEditando.id, cambios);
+      } else {
+        await bancosApi.crearCuenta(cuentaForm);
+      }
+      cerrarModalCuenta();
       await loadCatalogo();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar cuenta');
+      setError(err instanceof Error ? err.message : 'Error al guardar la cuenta');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const desactivarCuenta = async (cuenta: CuentaBancaria) => {
+    const aviso = `¿Dar de baja la cuenta "${cuenta.alias}"?\n\n` +
+      'Deja de ofrecerse para leer estados de cuenta, pero los movimientos ya importados se conservan ' +
+      'y se puede reactivar después.';
+    if (!confirm(aviso)) return;
+    try {
+      setSubmitting(true);
+      await bancosApi.desactivarCuenta(cuenta.id);
+      await loadCatalogo();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al dar de baja la cuenta');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const reactivarCuenta = async (cuenta: CuentaBancaria) => {
+    try {
+      setSubmitting(true);
+      await bancosApi.activarCuenta(cuenta.id);
+      await loadCatalogo();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al reactivar la cuenta');
     } finally {
       setSubmitting(false);
     }
@@ -469,37 +615,118 @@ export function BankTransactions() {
       )}
 
       <Card>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="font-medium text-gray-900">Bancos y cuentas registradas</p>
-            <p className="mt-1 text-sm text-gray-600">
-              Un estado solo se lee si el banco está registrado y el documento nombra una cuenta de esta empresa.
-            </p>
-            {bancos.length === 0 && (
-              <p className="mt-2 text-sm text-amber-700">No hay bancos registrados. Regístrelos antes de subir un estado.</p>
+        <p className="font-medium text-gray-900">Bancos y cuentas registradas</p>
+        <p className="mt-1 text-sm text-gray-600">
+          Un estado solo se lee si el banco está registrado y el documento nombra una cuenta de esta empresa.
+        </p>
+        {bancos.length === 0 && (
+          <p className="mt-2 text-sm text-amber-700">No hay bancos registrados. Regístrelos antes de subir un estado.</p>
+        )}
+
+        {/* Una sola rejilla: el encabezado y cada fila comparten el mismo
+            `px-3`, así que los botones de alta y los de cada fila caen en la
+            misma columna derecha. Antes el encabezado estaba en un flex aparte
+            y la lista vivía en su columna izquierda: los botones de fila
+            quedaban 13px más adentro y, con pocas filas, a media tarjeta. */}
+        <div className="mt-3 overflow-hidden rounded-lg border border-gray-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-slate-100 px-3 py-2">
+            <span className="text-sm font-medium text-gray-700">Registrados</span>
+            {puede('administrar') && selectedCompany && (
+              <div className="flex shrink-0 gap-2">
+                {/* `size="sm"`, el mismo que las acciones de cada fila: con el
+                    tamano por omision estos dos botones median 40px y los de la
+                    columna derecha 32px, asi que la columna se leia como dos
+                    bloques desalineados aunque el borde derecho coincidiera. */}
+                <Button size="sm" variant="secondary" onClick={() => { setError(null); setBancoEditando(null); setBancoForm({ nombre: '', alias: '' }); setShowBancoModal(true); }}>
+                  Registrar banco
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => { setError(null); setCuentaEditando(null); setCuentaForm({ banco_id: '', alias: '', numero_cuenta: '', clabe: '' }); setShowCuentaModal(true); }}
+                  disabled={bancos.length === 0}
+                >
+                  Registrar cuenta
+                </Button>
+              </div>
             )}
-            {bancos.map((banco) => (
-              <p key={banco.id} className="mt-1 text-sm text-gray-700">
+          </div>
+
+          {bancos.length > 0 && (
+            <p className="border-b border-gray-100 bg-slate-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Bancos
+            </p>
+          )}
+          {bancos.map((banco) => (
+            <div
+              key={banco.id}
+              className="flex items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0"
+            >
+              <div className="min-w-0 text-gray-700">
                 <span className="font-medium">{banco.nombre}</span>
                 {banco.alias && <span className="text-gray-500"> · alias: {banco.alias}</span>}
-                {!banco.activo && <span className="ml-2 text-amber-700">inactivo</span>}
-              </p>
-            ))}
-            {cuentas.map((cuenta) => (
-              <p key={cuenta.id} className="mt-1 text-sm text-gray-700">
-                {cuenta.alias} · {cuenta.banco_nombre ?? '—'} · {cuenta.numero_cuenta_masked ?? `…${cuenta.ultimos4}`}
-                {!cuenta.activa && <span className="ml-2 text-amber-700">dada de baja</span>}
-              </p>
-            ))}
-          </div>
-          {puede('administrar') && selectedCompany && (
-            <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => { setError(null); setShowBancoModal(true); }}>Registrar banco</Button>
-              <Button variant="secondary" onClick={() => { setError(null); setShowCuentaModal(true); }} disabled={bancos.length === 0}>
-                Registrar cuenta
-              </Button>
+                {!banco.activo && (
+                  <span className="ml-2 text-amber-700">inactivo (no se reconoce en documentos nuevos)</span>
+                )}
+              </div>
+              {puede('administrar') && (
+                <div className="flex shrink-0 gap-2">
+                  <BotonAccion accion="editar" size="sm" onClick={() => abrirEditarBanco(banco)}>
+                    Editar
+                  </BotonAccion>
+                  {banco.activo ? (
+                    <BotonAccion accion="dar-de-baja" size="sm" onClick={() => desactivarBanco(banco)} disabled={submitting}>
+                      Dar de baja
+                    </BotonAccion>
+                  ) : (
+                    <BotonAccion accion="activar" size="sm" onClick={() => reactivarBanco(banco)} disabled={submitting}>
+                      Activar
+                    </BotonAccion>
+                  )}
+                </div>
+              )}
             </div>
+          ))}
+
+          {cuentas.length > 0 && (
+            <p className="border-b border-gray-100 bg-slate-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Cuentas
+            </p>
           )}
+          {cuentas.map((cuenta) => (
+            <div
+              key={cuenta.id}
+              className="flex items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0"
+            >
+              <div className="min-w-0 text-gray-700">
+                <span className="font-medium">{cuenta.alias}</span>
+                <span className="text-gray-500">
+                  {' '}· {cuenta.banco_nombre ?? '—'} · {cuenta.numero_cuenta_masked ?? `…${cuenta.ultimos4}`}
+                </span>
+                {!cuenta.activa && <span className="ml-2 text-amber-700">dada de baja</span>}
+              </div>
+              {puede('administrar') && (
+                <div className="flex shrink-0 gap-2">
+                  {/* Aqui esta la opcion que faltaba para corregir el
+                      numero de cuenta: el modal deja el campo vacio y
+                      "Dejar en blanco para conservar" evita mandar la
+                      mascara como si fuera el numero. */}
+                  <BotonAccion accion="editar" size="sm" onClick={() => abrirEditarCuenta(cuenta)}>
+                    Editar
+                  </BotonAccion>
+                  {cuenta.activa ? (
+                    <BotonAccion accion="dar-de-baja" size="sm" onClick={() => desactivarCuenta(cuenta)} disabled={submitting}>
+                      Dar de baja
+                    </BotonAccion>
+                  ) : (
+                    <BotonAccion accion="reactivar" size="sm" onClick={() => reactivarCuenta(cuenta)} disabled={submitting}>
+                      Reactivar
+                    </BotonAccion>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       </Card>
 
@@ -577,10 +804,10 @@ export function BankTransactions() {
                 { key: 'actions', header: 'Acciones', render: (t: BankTransaction) => (
                   <div className="flex gap-2">
                     {puede('editar') && (
-                      <Button variant="edit" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</Button>
+                      <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</BotonAccion>
                     )}
                     {puede('borrar') && (
-                      <Button variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); handleDelete(t.id); }}>Eliminar</Button>
+                      <BotonAccion accion="eliminar" size="sm" onClick={(e) => { e.stopPropagation(); handleDelete(t.id); }}>Eliminar</BotonAccion>
                     )}
                   </div>
                 )},
@@ -660,9 +887,13 @@ export function BankTransactions() {
         </div>
       </Modal>
 
-      {/* Mantenedor de bancos */}
-      <Modal isOpen={showBancoModal} onClose={() => setShowBancoModal(false)} title="Registrar banco">
-        <form onSubmit={handleCrearBanco} className="space-y-4">
+      {/* Mantenedor de bancos: el mismo modal registra y edita */}
+      <Modal
+        isOpen={showBancoModal}
+        onClose={cerrarModalBanco}
+        title={bancoEditando ? 'Editar banco' : 'Registrar banco'}
+      >
+        <form onSubmit={handleGuardarBanco} className="space-y-4">
           <AvisoErrorDelModal mensaje={error} />
           <Input label="Nombre" value={bancoForm.nombre} onChange={e => setBancoForm({ ...bancoForm, nombre: e.target.value })} required />
           <Input
@@ -672,23 +903,41 @@ export function BankTransactions() {
             placeholder="BBVA, Bancomer, BBVA Bancomer"
           />
           <p className="text-sm text-gray-600">Los alias se usan solo para identificar el banco en el documento.</p>
+          {bancoEditando && (
+            <p className="text-sm text-amber-800">
+              El catálogo de bancos es compartido: cambiar el nombre o los alias afecta cómo se
+              reconoce este banco en los documentos de <strong>todas</strong> las empresas.
+            </p>
+          )}
           <div className="flex justify-end gap-3 pt-4 border-t">
-            <Button variant="secondary" type="button" onClick={() => setShowBancoModal(false)}>Cancelar</Button>
-            <Button type="submit" disabled={submitting}>{submitting ? 'Guardando...' : 'Registrar'}</Button>
+            <Button variant="secondary" type="button" onClick={cerrarModalBanco}>Cancelar</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Guardando...' : bancoEditando ? 'Guardar cambios' : 'Registrar'}
+            </Button>
           </div>
         </form>
       </Modal>
 
-      {/* Mantenedor de cuentas de la empresa */}
-      <Modal isOpen={showCuentaModal} onClose={() => setShowCuentaModal(false)} title="Registrar cuenta">
+      {/* Mantenedor de cuentas de la empresa: registra y edita */}
+      <Modal
+        isOpen={showCuentaModal}
+        onClose={cerrarModalCuenta}
+        title={cuentaEditando ? 'Editar cuenta' : 'Registrar cuenta'}
+      >
         <FormularioCuenta
           bancos={bancos}
           cuentaForm={cuentaForm}
           onChange={setCuentaForm}
           error={error}
           submitting={submitting}
-          onSubmit={handleCrearCuenta}
-          onCancel={() => setShowCuentaModal(false)}
+          onSubmit={handleGuardarCuenta}
+          onCancel={cerrarModalCuenta}
+          modo={cuentaEditando ? 'editar' : 'crear'}
+          numeroActual={
+            cuentaEditando
+              ? cuentaEditando.numero_cuenta_masked ?? `…${cuentaEditando.ultimos4}`
+              : null
+          }
         />
       </Modal>
 
