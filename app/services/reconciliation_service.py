@@ -31,6 +31,33 @@ _NO_ALFANUMERICO = re.compile(r"[^A-Z0-9]+")
 _TOKEN_MINIMO = 3
 
 
+_MOVIMIENTOS_NO_OPERATIVOS = {
+    TipoMovimientoBancario.TRANSFERENCIA_INTERNA.value,
+    TipoMovimientoBancario.FONDEO_CAJA_CHICA.value,
+    TipoMovimientoBancario.RETIRO_CAJA_CHICA.value,
+    TipoMovimientoBancario.COMISION_BANCARIA.value,
+    TipoMovimientoBancario.PAGO_TARJETA.value,
+}
+
+
+def _movimiento_elegible_para_conciliacion(tx: BankTransactionModel) -> bool:
+    """Filtro defensivo para evitar doble conteo en conciliacion automatica."""
+    if bool(getattr(tx, "exclude_from_reconciliation", False)):
+        return False
+    kind = getattr(tx, "movement_kind", None) or TipoMovimientoBancario.PENDIENTE_CLASIFICAR.value
+    if kind in _MOVIMIENTOS_NO_OPERATIVOS:
+        return False
+    if kind in {
+        TipoMovimientoBancario.ABONO_OPERATIVO.value,
+        TipoMovimientoBancario.INTERES_BANCARIO.value,
+        TipoMovimientoBancario.AJUSTE_BANCARIO.value,
+        TipoMovimientoBancario.IMPUESTO_BANCARIO.value,
+    }:
+        return False
+    # Compatibilidad y regla conservadora: conciliar cargos (negativos).
+    return Decimal(str(tx.amount)) < Decimal("0.00")
+
+
 def _normaliza(texto: str) -> str:
     """Deja el texto comparable: sin acentos, sin signos, en mayusculas.
 
