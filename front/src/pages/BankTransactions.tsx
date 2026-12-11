@@ -1,17 +1,20 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  bankTransactionsApi, bancosApi, estadosCuentaApi,
+  bankTransactionsApi, bancosApi, estadosCuentaApi, paymentSourcesApi,
   type BankTransaction, type BankTransactionCreate,
+  type BankTransactionClassificationUpdate,
   type BankTransactionRow, type ConciliacionCajaResponse,
   type Banco, type BancoCreate, type CuentaBancaria, type CuentaCreate,
   type CuentaUpdate, type EstadoCuentaPreview, type FilaConfirmada,
+  type PaymentSource, type PaymentSourceCreate, type TipoFuentePago,
+  type TipoMovimientoBancario,
 } from '../services/api';
 import {
   Button, Input, Select, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload,
   Paginacion, POR_PAGINA, alternarOrden, type OrdenTabla,
 } from '../components/ui';
 import { BotonAccion } from '../components/BotonAccion';
-import { fecha } from '../utils/format';
+import { dinero, fecha } from '../utils/format';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import { useNavegacion } from '../contextos/NavegacionContexto';
@@ -49,6 +52,65 @@ export function AvisoErrorDelModal({ mensaje }: { mensaje: string | null }) {
       {mensaje}
     </div>
   );
+}
+
+/** Etiquetas de clasificación (3D). El servidor guarda el código en inglés;
+ *  la pantalla muestra el texto en español. Un código que el servidor no
+ *  reconoce se muestra tal cual, no se inventa una etiqueta. */
+export const ETIQUETAS_TIPO_MOVIMIENTO: Record<string, string> = {
+  cargo_operativo: 'Cargo operativo',
+  abono_operativo: 'Abono operativo',
+  transferencia_interna: 'Transferencia interna',
+  pago_tarjeta: 'Pago de tarjeta',
+  fondeo_caja_chica: 'Fondeo de caja chica',
+  retiro_caja_chica: 'Retiro de caja chica',
+  comision_bancaria: 'Comisión bancaria',
+  interes_bancario: 'Interés bancario',
+  impuesto_bancario: 'Impuesto bancario',
+  ajuste_bancario: 'Ajuste bancario',
+  pendiente_clasificar: 'Pendiente de clasificar',
+};
+
+export const TIPOS_MOVIMIENTO: TipoMovimientoBancario[] = [
+  'cargo_operativo', 'abono_operativo', 'transferencia_interna', 'pago_tarjeta',
+  'fondeo_caja_chica', 'retiro_caja_chica', 'comision_bancaria', 'interes_bancario',
+  'impuesto_bancario', 'ajuste_bancario', 'pendiente_clasificar',
+];
+
+export const ETIQUETAS_TIPO_FUENTE: Record<TipoFuentePago, string> = {
+  cuenta_bancaria: 'Cuenta bancaria',
+  caja_chica: 'Caja chica',
+  tarjeta_credito: 'Tarjeta de crédito',
+  tarjeta_debito: 'Tarjeta de débito',
+  efectivo: 'Efectivo',
+  otro: 'Otro',
+};
+
+/** La coherencia tipo/referencia de una fuente de pago, antes de gastar la
+ *  petición. Es la misma regla del servidor
+ *  (`app/schemas/payment_source.py::_coherencia_tipo`): cuenta bancaria exige
+ *  `bank_account_id` y prohíbe caja; caja chica al revés; el resto ninguno. */
+export function validarFuentePago(
+  datos: PaymentSourceCreate,
+): string | null {
+  if (!datos.nombre.trim()) return 'Escriba un nombre para la fuente de pago.';
+  if (datos.tipo === 'cuenta_bancaria' && !datos.bank_account_id) {
+    return 'Una fuente de cuenta bancaria requiere una cuenta bancaria.';
+  }
+  if (datos.tipo === 'cuenta_bancaria' && datos.caja_chica_id) {
+    return 'Una fuente de cuenta bancaria no debe llevar caja chica.';
+  }
+  if (datos.tipo === 'caja_chica' && !datos.caja_chica_id) {
+    return 'Una fuente de caja chica requiere una caja chica.';
+  }
+  if (datos.tipo === 'caja_chica' && datos.bank_account_id) {
+    return 'Una fuente de caja chica no debe llevar cuenta bancaria.';
+  }
+  if (datos.tipo !== 'cuenta_bancaria' && datos.tipo !== 'caja_chica'
+    && (datos.bank_account_id || datos.caja_chica_id)) {
+    return 'Este tipo de fuente no debe llevar cuenta bancaria ni caja chica.';
+  }
+  return null;
 }
 
 /** El selector lleva una opcion VACIA. Sin ella, el estado arranca en `''`
@@ -174,6 +236,34 @@ export function BankTransactions() {
   });
   const [cuentaEditando, setCuentaEditando] = useState<CuentaBancaria | null>(null);
 
+  // Fuentes de pago de la empresa activa (3D). Se cargan con el catálogo de
+  // bancos y cuentas porque el formulario las necesita como selectores.
+  const [fuentesPago, setFuentesPago] = useState<PaymentSource[]>([]);
+  const [showFuenteModal, setShowFuenteModal] = useState(false);
+  const [fuenteEditando, setFuenteEditando] = useState<PaymentSource | null>(null);
+  const [fuenteForm, setFuenteForm] = useState<PaymentSourceCreate>({
+    tipo: 'cuenta_bancaria', nombre: '', moneda: 'MXN',
+    bank_account_id: null, caja_chica_id: null, referencia_masked: null,
+  });
+  const [fuenteError, setFuenteError] = useState<string | null>(null);
+
+  // Clasificación de un movimiento (3D). `excluir` es texto para poder
+  // distinguir los tres estados: '' = automático del servidor (null),
+  // 'true' = excluir, 'false' = no excluir.
+  const [clasificarTx, setClasificarTx] = useState<BankTransaction | null>(null);
+  const [clasificarForm, setClasificarForm] = useState<{
+    movement_kind: TipoMovimientoBancario;
+    excluir: '' | 'true' | 'false';
+    related_payment_source_id: string;
+    related_caja_chica_id: string;
+    classification_notes: string;
+  }>({
+    movement_kind: 'cargo_operativo', excluir: '', related_payment_source_id: '',
+    related_caja_chica_id: '', classification_notes: '',
+  });
+  const [contraparteId, setContraparteId] = useState('');
+  const [clasificarError, setClasificarError] = useState<string | null>(null);
+
   // `useCallback` no es adorno: el efecto de abajo solo debe recargar cuando
   // cambia la empresa, no en cada render. Sin el, poner `loadData` en las
   // dependencias (como exige eslint) disparaba una peticion nueva por cada
@@ -208,15 +298,19 @@ export function BankTransactions() {
     if (!selectedCompany) {
       setBancos([]);
       setCuentas([]);
+      setFuentesPago([]);
       return;
     }
     try {
       // `true` en los dos: un banco o una cuenta dados de baja tienen que
       // seguir viendose para poder reactivarlos. Sin esto, "dar de baja" los
       // hacia desaparecer y la unica salida era la base de datos.
-      const [b, c] = await Promise.all([bancosApi.listar(true), bancosApi.cuentas(true)]);
+      const [b, c, fuentes] = await Promise.all([
+        bancosApi.listar(true), bancosApi.cuentas(true), paymentSourcesApi.list(true),
+      ]);
       setBancos(b);
       setCuentas(c);
+      setFuentesPago(fuentes);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Error al cargar bancos y cuentas');
     }
@@ -503,6 +597,132 @@ export function BankTransactions() {
     }
   };
 
+  // --- Fuentes de pago (3D) -------------------------------------------------
+  const abrirCrearFuente = () => {
+    setFuenteError(null);
+    setFuenteEditando(null);
+    setFuenteForm({
+      tipo: 'cuenta_bancaria', nombre: '', moneda: 'MXN',
+      bank_account_id: null, caja_chica_id: null, referencia_masked: null,
+    });
+    setShowFuenteModal(true);
+  };
+
+  const abrirEditarFuente = (fuente: PaymentSource) => {
+    setFuenteError(null);
+    setFuenteEditando(fuente);
+    setFuenteForm({
+      tipo: fuente.tipo, nombre: fuente.nombre, moneda: fuente.moneda,
+      bank_account_id: fuente.bank_account_id, caja_chica_id: fuente.caja_chica_id,
+      referencia_masked: fuente.referencia_masked,
+    });
+    setShowFuenteModal(true);
+  };
+
+  const handleGuardarFuente = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const motivo = validarFuentePago(fuenteForm);
+    if (motivo) { setFuenteError(motivo); return; }
+    try {
+      setSubmitting(true);
+      setFuenteError(null);
+      if (fuenteEditando) {
+        // El tipo y las referencias no se cambian en edición: el servidor no
+        // acepta `tipo` en PaymentSourceUpdate y cambiar la cuenta de una
+        // fuente con asignaciones rompería la trazabilidad del origen.
+        await paymentSourcesApi.update(fuenteEditando.id, {
+          nombre: fuenteForm.nombre.trim(),
+          moneda: (fuenteForm.moneda ?? 'MXN').trim().toUpperCase() || 'MXN',
+          referencia_masked: fuenteForm.referencia_masked?.trim() || null,
+        });
+      } else {
+        await paymentSourcesApi.create({
+          ...fuenteForm,
+          nombre: fuenteForm.nombre.trim(),
+          moneda: (fuenteForm.moneda ?? 'MXN').trim().toUpperCase() || 'MXN',
+          referencia_masked: fuenteForm.referencia_masked?.trim() || null,
+        });
+      }
+      setShowFuenteModal(false);
+      setFuenteEditando(null);
+      await loadCatalogo();
+    } catch (err) {
+      setFuenteError(err instanceof Error ? err.message : 'Error al guardar la fuente de pago');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const cambiarEstadoFuente = async (fuente: PaymentSource) => {
+    try {
+      setSubmitting(true);
+      if (fuente.activo) await paymentSourcesApi.desactivar(fuente.id);
+      else await paymentSourcesApi.reactivar(fuente.id);
+      await loadCatalogo();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al cambiar la fuente de pago');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // --- Clasificación de movimientos (3D) -----------------------------------
+  const abrirClasificar = (tx: BankTransaction) => {
+    setClasificarError(null);
+    setContraparteId('');
+    setClasificarTx(tx);
+    setClasificarForm({
+      movement_kind: (tx.movement_kind as TipoMovimientoBancario) || 'pendiente_clasificar',
+      excluir: tx.exclude_from_reconciliation === true ? 'true'
+        : tx.exclude_from_reconciliation === false ? 'false' : '',
+      related_payment_source_id: tx.related_payment_source_id ?? '',
+      related_caja_chica_id: tx.related_caja_chica_id ?? '',
+      classification_notes: tx.classification_notes ?? '',
+    });
+  };
+
+  const handleGuardarClasificacion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clasificarTx) return;
+    try {
+      setSubmitting(true);
+      setClasificarError(null);
+      const datos: BankTransactionClassificationUpdate = {
+        movement_kind: clasificarForm.movement_kind,
+        exclude_from_reconciliation: clasificarForm.excluir === '' ? null : clasificarForm.excluir === 'true',
+        related_payment_source_id: clasificarForm.related_payment_source_id || null,
+        related_caja_chica_id: clasificarForm.related_caja_chica_id || null,
+        classification_notes: clasificarForm.classification_notes.trim() || null,
+      };
+      await bankTransactionsApi.clasificar(clasificarTx.id, datos);
+      setClasificarTx(null);
+      await loadData();
+    } catch (err) {
+      setClasificarError(err instanceof Error ? err.message : 'Error al clasificar el movimiento');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVincularTransferencia = async () => {
+    if (!clasificarTx || !contraparteId) return;
+    try {
+      setSubmitting(true);
+      setClasificarError(null);
+      await bankTransactionsApi.vincularTransferencia(clasificarTx.id, {
+        counterparty_transaction_id: contraparteId,
+        notes: clasificarForm.classification_notes.trim() || null,
+      });
+      setClasificarTx(null);
+      setContraparteId('');
+      await loadData();
+    } catch (err) {
+      setClasificarError(err instanceof Error ? err.message : 'Error al vincular la transferencia');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handlePreviewEstado = async (file: File, cuentaId?: string) => {
     if (!selectedCompany) { setError('Selecciona una empresa primero'); return; }
     try {
@@ -730,6 +950,62 @@ export function BankTransactions() {
         </div>
       </Card>
 
+      {/* Fuentes de pago de la empresa activa (3D). Son el origen del dinero
+          con el que se liquidan los tickets: sin una fuente activa no se puede
+          registrar una asignación de pago. La baja es lógica (desactivar) y se
+          puede revertir; el servidor audita ambos cambios. */}
+      <Card>
+        <p className="font-medium text-gray-900">Fuentes de pago</p>
+        <p className="mt-1 text-sm text-gray-600">
+          Origen del dinero para liquidar tickets. Una fuente inactiva no se puede usar en asignaciones nuevas.
+        </p>
+        <div className="mt-3 overflow-hidden rounded-lg border border-gray-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-slate-100 px-3 py-2">
+            <span className="text-sm font-medium text-gray-700">Registradas</span>
+            {puede('administrar') && selectedCompany && (
+              <Button size="sm" variant="secondary" onClick={abrirCrearFuente}>
+                Registrar fuente de pago
+              </Button>
+            )}
+          </div>
+          {fuentesPago.length === 0 ? (
+            <p className="px-3 py-2 text-sm text-gray-500">No hay fuentes de pago registradas en esta empresa.</p>
+          ) : fuentesPago.map((fuente) => (
+            <div
+              key={fuente.id}
+              className="flex items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0"
+            >
+              <div className="min-w-0 text-gray-700">
+                <span className="font-medium">{fuente.nombre}</span>
+                <span className="text-gray-500">
+                  {' '}· {ETIQUETAS_TIPO_FUENTE[fuente.tipo] ?? fuente.tipo} · {fuente.moneda}
+                  {fuente.cuenta_bancaria_masked ? ` · ${fuente.cuenta_bancaria_masked}` : ''}
+                  {fuente.caja_chica_nombre ? ` · caja: ${fuente.caja_chica_nombre}` : ''}
+                  {fuente.referencia_masked ? ` · ${fuente.referencia_masked}` : ''}
+                </span>
+                {!fuente.activo && <span className="ml-2 text-amber-700">inactiva</span>}
+              </div>
+              {puede('administrar') && (
+                <div className="flex shrink-0 gap-2">
+                  <BotonAccion accion="editar" size="sm" onClick={() => abrirEditarFuente(fuente)}>
+                    Editar
+                  </BotonAccion>
+                  {fuente.activo ? (
+                    <BotonAccion accion="dar-de-baja" size="sm" onClick={() => void cambiarEstadoFuente(fuente)} disabled={submitting}>
+                      Dar de baja
+                    </BotonAccion>
+                  ) : (
+                    <BotonAccion accion="activar" size="sm" onClick={() => void cambiarEstadoFuente(fuente)} disabled={submitting}>
+                      Activar
+                    </BotonAccion>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+
       <Card>
         <div className="flex flex-wrap gap-4 items-end">
           <div className="flex-1 min-w-[200px]">
@@ -800,9 +1076,32 @@ export function BankTransactions() {
                 { key: 'is_reconciled', header: 'Conciliado', ordenable: true, render: (t: BankTransaction) =>
                   t.is_reconciled ? <Badge variant="success">Sí</Badge> : <Badge variant="warning">No</Badge>
                 },
+                // Clasificación (3D): el tipo lo decide el servidor o una
+                // persona; `exclude_from_reconciliation` dice si el movimiento
+                // entra en la conciliación. Un movimiento excluido no es un
+                // gasto duplicado: es una transferencia, una comisión o un
+                // impuesto que no debe cruzarse con un ticket.
+                { key: 'movement_kind', header: 'Clasificación', render: (t: BankTransaction) => (
+                  <span>
+                    <Badge variant={t.movement_kind === 'pendiente_clasificar' ? 'warning' : 'default'}>
+                      {ETIQUETAS_TIPO_MOVIMIENTO[t.movement_kind ?? ''] ?? (t.movement_kind || 'Pendiente de clasificar')}
+                    </Badge>
+                    {t.exclude_from_reconciliation && (
+                      <span className="ml-2"><Badge variant="info">Excluido</Badge></span>
+                    )}
+                  </span>
+                ) },
+                { key: 'cuenta', header: 'Cuenta', render: (t: BankTransaction) => (
+                  t.cuenta_masked ? <span className="text-sm text-gray-600">{t.cuenta_masked}</span>
+                    : t.cuenta_ultimos4 ? <span className="text-sm text-gray-600">…{t.cuenta_ultimos4}</span>
+                    : <span className="text-gray-400">-</span>
+                ) },
                 { key: 'reference', header: 'Referencia', render: (t: BankTransaction) => t.reference ? <code className="text-sm">{t.reference}</code> : <span className="text-gray-400">-</span> },
                 { key: 'actions', header: 'Acciones', render: (t: BankTransaction) => (
                   <div className="flex gap-2">
+                    {puede('conciliar') && (
+                      <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); abrirClasificar(t); }}>Clasificar</BotonAccion>
+                    )}
                     {puede('editar') && (
                       <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</BotonAccion>
                     )}
@@ -939,6 +1238,160 @@ export function BankTransactions() {
               : null
           }
         />
+      </Modal>
+
+      {/* Mantenedor de fuentes de pago (3D): registra y edita. El tipo y las
+          referencias solo se eligen al crear; en edición solo cambian nombre,
+          moneda y referencia, como permite el servidor. */}
+      <Modal
+        isOpen={showFuenteModal}
+        onClose={() => { setShowFuenteModal(false); setFuenteEditando(null); setFuenteError(null); }}
+        title={fuenteEditando ? 'Editar fuente de pago' : 'Registrar fuente de pago'}
+      >
+        <form onSubmit={handleGuardarFuente} className="space-y-4">
+          <AvisoErrorDelModal mensaje={fuenteError} />
+          <Select
+            label="Tipo"
+            value={fuenteForm.tipo}
+            onChange={e => setFuenteForm({ ...fuenteForm, tipo: e.target.value as TipoFuentePago })}
+            options={(Object.keys(ETIQUETAS_TIPO_FUENTE) as TipoFuentePago[]).map((t) => ({ value: t, label: ETIQUETAS_TIPO_FUENTE[t] }))}
+            disabled={Boolean(fuenteEditando)}
+            required
+          />
+          <Input label="Nombre" value={fuenteForm.nombre} onChange={e => setFuenteForm({ ...fuenteForm, nombre: e.target.value })} required />
+          <Input label="Moneda" value={fuenteForm.moneda} onChange={e => setFuenteForm({ ...fuenteForm, moneda: e.target.value.toUpperCase() })} placeholder="MXN" required />
+          {fuenteForm.tipo === 'cuenta_bancaria' && (
+            <Select
+              label="Cuenta bancaria"
+              value={fuenteForm.bank_account_id ?? ''}
+              onChange={e => setFuenteForm({ ...fuenteForm, bank_account_id: e.target.value || null })}
+              options={[
+                { value: '', label: 'Seleccione una cuenta' },
+                ...cuentas.filter((c) => c.activa).map((c) => ({
+                  value: c.id, label: `${c.alias} · ${c.numero_cuenta_masked ?? `…${c.ultimos4}`}`,
+                })),
+              ]}
+              disabled={Boolean(fuenteEditando)}
+              required
+            />
+          )}
+          {fuenteForm.tipo === 'caja_chica' && (
+            <Select
+              label="Caja chica"
+              value={fuenteForm.caja_chica_id ?? ''}
+              onChange={e => setFuenteForm({ ...fuenteForm, caja_chica_id: e.target.value || null })}
+              options={[
+                { value: '', label: 'Seleccione una caja' },
+                ...cajasAbiertas.map((c) => ({ value: c.id, label: c.nombre })),
+              ]}
+              disabled={Boolean(fuenteEditando)}
+              required
+            />
+          )}
+          <Input label="Referencia enmascarada (opcional)" value={fuenteForm.referencia_masked ?? ''} onChange={e => setFuenteForm({ ...fuenteForm, referencia_masked: e.target.value || null })} placeholder="**** 1234" />
+          <div className="flex justify-end gap-3 pt-4 border-t">
+            <Button variant="secondary" type="button" onClick={() => { setShowFuenteModal(false); setFuenteEditando(null); setFuenteError(null); }}>Cancelar</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Guardando...' : fuenteEditando ? 'Guardar cambios' : 'Registrar'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Clasificar un movimiento (3D). `exclude_from_reconciliation` en
+          "Automático" deja que el servidor decida: excluye comisiones,
+          intereses, impuestos, pagos de tarjeta y fondeos/retiros, y una
+          transferencia interna solo si ya tiene contraparte. Vincular una
+          transferencia clasifica AMBOS movimientos y los excluye. */}
+      <Modal
+        isOpen={clasificarTx !== null}
+        onClose={() => { setClasificarTx(null); setClasificarError(null); setContraparteId(''); }}
+        title={clasificarTx ? `Clasificar movimiento · ${clasificarTx.description}` : 'Clasificar movimiento'}
+      >
+        {clasificarTx && (
+          <form onSubmit={handleGuardarClasificacion} className="space-y-4">
+            <AvisoErrorDelModal mensaje={clasificarError} />
+            <p className="text-sm text-gray-600">
+              {fecha(clasificarTx.transaction_date)} · {dinero(clasificarTx.amount)} · {clasificarTx.reference ?? 'sin referencia'}
+            </p>
+            <Select
+              label="Tipo de movimiento"
+              value={clasificarForm.movement_kind}
+              onChange={e => setClasificarForm({ ...clasificarForm, movement_kind: e.target.value as TipoMovimientoBancario })}
+              options={TIPOS_MOVIMIENTO.map((t) => ({ value: t, label: ETIQUETAS_TIPO_MOVIMIENTO[t] }))}
+              required
+            />
+            <Select
+              label="Excluir de la conciliación"
+              value={clasificarForm.excluir}
+              onChange={e => setClasificarForm({ ...clasificarForm, excluir: e.target.value as '' | 'true' | 'false' })}
+              options={[
+                { value: '', label: 'Automático (lo decide el servidor)' },
+                { value: 'true', label: 'Sí, excluir' },
+                { value: 'false', label: 'No, incluir' },
+              ]}
+            />
+            <Select
+              label="Fuente de pago relacionada (opcional)"
+              value={clasificarForm.related_payment_source_id}
+              onChange={e => setClasificarForm({ ...clasificarForm, related_payment_source_id: e.target.value })}
+              options={[
+                { value: '', label: 'Ninguna' },
+                ...fuentesPago.filter((f) => f.activo).map((f) => ({
+                  value: f.id, label: `${f.nombre} · ${ETIQUETAS_TIPO_FUENTE[f.tipo] ?? f.tipo}`,
+                })),
+              ]}
+            />
+            <Select
+              label="Caja chica relacionada (opcional)"
+              value={clasificarForm.related_caja_chica_id}
+              onChange={e => setClasificarForm({ ...clasificarForm, related_caja_chica_id: e.target.value })}
+              options={[
+                { value: '', label: 'Ninguna' },
+                ...cajasAbiertas.map((c) => ({ value: c.id, label: c.nombre })),
+              ]}
+            />
+            <Input label="Notas de clasificación (opcional)" value={clasificarForm.classification_notes} onChange={e => setClasificarForm({ ...clasificarForm, classification_notes: e.target.value })} />
+            {clasificarForm.movement_kind === 'transferencia_interna' && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-3">
+                <p className="text-sm font-medium text-gray-700">Vincular transferencia interna</p>
+                <p className="text-sm text-gray-600">
+                  La contraparte debe tener el monto opuesto exacto y una fecha a no más de 2 días.
+                  Al vincular, ambos movimientos quedan como transferencia interna y excluidos.
+                </p>
+                <Select
+                  label="Movimiento contraparte"
+                  value={contraparteId}
+                  onChange={e => setContraparteId(e.target.value)}
+                  options={[
+                    { value: '', label: 'Seleccione la contraparte' },
+                    ...transactions
+                      .filter((t) => t.id !== clasificarTx.id && Number(t.amount) === -Number(clasificarTx.amount))
+                      .map((t) => ({
+                        value: t.id,
+                        label: `${fecha(t.transaction_date)} · ${dinero(t.amount)} · ${t.description}`,
+                      })),
+                  ]}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!contraparteId || submitting}
+                  onClick={() => void handleVincularTransferencia()}
+                >
+                  Vincular transferencia
+                </Button>
+              </div>
+            )}
+            <div className="flex justify-end gap-3 pt-4 border-t">
+              <Button variant="secondary" type="button" onClick={() => { setClasificarTx(null); setClasificarError(null); setContraparteId(''); }}>Cancelar</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Guardando...' : 'Guardar clasificación'}
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* Preview de estado: la cuenta la firma el token, las filas se revisan */}

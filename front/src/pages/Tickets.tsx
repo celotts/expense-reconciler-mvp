@@ -1,5 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { ticketsApi, type Ticket, type TicketCreate, type TicketExtractionResult, type Company } from '../services/api';
+import {
+  ticketsApi, paymentSourcesApi, paymentAllocationsApi,
+  type Ticket, type TicketCreate, type TicketExtractionResult, type Company,
+  type PaymentSource, type PaymentAllocation, type EstadoPagoTicket,
+} from '../services/api';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import { useNavegacion } from '../contextos/NavegacionContexto';
@@ -7,7 +11,7 @@ import { cajaChicaApi, type CajaChica } from '../services/cajaChica';
 import { tiposGastoApi, type TipoGasto } from '../services/tiposGasto';
 import {
   Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload, CameraCapture,
-  Paginacion, POR_PAGINA, alternarOrden, type OrdenTabla,
+  Paginacion, POR_PAGINA, Select, alternarOrden, type OrdenTabla,
 } from '../components/ui';
 import {
   validateTicketForm, hasErrors, normalizeTicketForm,
@@ -26,6 +30,27 @@ import { ComprobanteAlLado } from '../components/ComprobanteAlLado';
  *  mismo obliga a mantener dos listas, dos tablas y dos caminos para el mismo
  *  PATCH. */
 type Filtro = 'todos' | 'sinClasificar' | 'clasificados';
+
+/** Estado de pago (3D). Lo calcula el servidor al aplicar/revertir una
+ *  asignación y viene en el ticket (`paid_amount`, `payment_status`): la
+ *  pantalla solo lo pinta, no recalcula el cuadre. Un ticket sin esos campos
+ *  (respuesta vieja) se lee como pendiente, sin pagar nada. */
+export const ETIQUETAS_ESTADO_PAGO: Record<EstadoPagoTicket, string> = {
+  pendiente_pago: 'Pendiente',
+  parcialmente_pagado: 'Parcial',
+  pagado: 'Pagado',
+  // El servidor rechaza el sobrepago con 409, así que no debería verse; la
+  // etiqueta existe solo porque el tipo lo contempla y el mapa debe cubrirlo.
+  sobrepagado: 'Sobrepagado',
+};
+
+export function estadoPagoDe(t: Ticket): EstadoPagoTicket {
+  return (t.payment_status as EstadoPagoTicket) || 'pendiente_pago';
+}
+
+export function pagadoDe(t: Ticket): number {
+  return Number(t.paid_amount ?? 0) || 0;
+}
 
 export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   // La empresa activa es la misma que usan Escáner y Caja Chica. Un selector
@@ -88,6 +113,21 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   const [showExtractModal, setShowExtractModal] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Ticket | null>(null);
+
+  // Pago del ticket (3D). El modal carga las fuentes activas de la empresa y
+  // las asignaciones del ticket; aplicar y revertir recalculan el estado en
+  // el servidor y la lista se vuelve a pedir para pintar el nuevo estado.
+  const [pagoTicket, setPagoTicket] = useState<Ticket | null>(null);
+  const [pagoAsignaciones, setPagoAsignaciones] = useState<PaymentAllocation[]>([]);
+  const [pagoFuentes, setPagoFuentes] = useState<PaymentSource[]>([]);
+  const [pagoForm, setPagoForm] = useState({
+    payment_source_id: '', allocated_amount: '', allocation_date: '',
+    notes: '', bank_transaction_id: '',
+  });
+  const [pagoError, setPagoError] = useState<string | null>(null);
+  const [pagoCargando, setPagoCargando] = useState(false);
+  const [revertirId, setRevertirId] = useState<string | null>(null);
+  const [motivoRevertir, setMotivoRevertir] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [formErrors, setFormErrors] = useState<TicketFormErrors>({});
   // El archivo original del que salio la extraccion.
@@ -322,6 +362,86 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
 
   const requestDelete = (ticket: Ticket) => setDeleteTarget(ticket);
 
+  // --- Pago del ticket (3D) -------------------------------------------------
+  const cargarPago = async (ticket: Ticket) => {
+    const [fuentes, asignaciones] = await Promise.all([
+      paymentSourcesApi.list(false),
+      paymentAllocationsApi.porTicket(ticket.id),
+    ]);
+    setPagoFuentes(fuentes);
+    setPagoAsignaciones(asignaciones);
+  };
+
+  const abrirPago = async (ticket: Ticket) => {
+    setPagoError(null);
+    setRevertirId(null);
+    setMotivoRevertir('');
+    setPagoForm({
+      payment_source_id: '', allocated_amount: '', allocation_date: ticket.expense_date,
+      notes: '', bank_transaction_id: '',
+    });
+    setPagoTicket(ticket);
+    setPagoCargando(true);
+    try {
+      await cargarPago(ticket);
+    } catch (e) {
+      setPagoError(e instanceof Error ? e.message : 'Error al cargar el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
+
+  const handleAplicarPago = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pagoTicket) return;
+    const monto = Number(pagoForm.allocated_amount);
+    if (!Number.isFinite(monto) || monto <= 0) {
+      setPagoError('Escriba un monto mayor que 0.');
+      return;
+    }
+    try {
+      setPagoCargando(true);
+      setPagoError(null);
+      const resultado = await paymentAllocationsApi.aplicar({
+        ticket_id: pagoTicket.id,
+        payment_source_id: pagoForm.payment_source_id,
+        bank_transaction_id: pagoForm.bank_transaction_id || null,
+        allocated_amount: pagoForm.allocated_amount,
+        currency: 'MXN',
+        allocation_date: pagoForm.allocation_date,
+        notes: pagoForm.notes.trim() || null,
+      });
+      // El servidor devuelve el estado recalculado del ticket: se pinta en
+      // la tabla volviendo a pedir la lista, no confiando en el cálculo local.
+      setPagoForm((f) => ({ ...f, allocated_amount: '', notes: '' }));
+      await cargarPago({ ...pagoTicket, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status });
+      setPagoTicket((t) => t ? { ...t, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status } : t);
+      await loadData();
+    } catch (err) {
+      setPagoError(err instanceof Error ? err.message : 'Error al aplicar el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
+
+  const handleRevertirPago = async (allocationId: string) => {
+    if (!pagoTicket) return;
+    try {
+      setPagoCargando(true);
+      setPagoError(null);
+      const resultado = await paymentAllocationsApi.revertir(allocationId, motivoRevertir.trim() || undefined);
+      setRevertirId(null);
+      setMotivoRevertir('');
+      await cargarPago({ ...pagoTicket, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status });
+      setPagoTicket((t) => t ? { ...t, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status } : t);
+      await loadData();
+    } catch (err) {
+      setPagoError(err instanceof Error ? err.message : 'Error al revertir el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -518,6 +638,26 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     { key: 'provider_tax_id', header: 'RFC Proveedor', render: (t: Ticket) => t.provider_tax_id ? <code className="text-sm">{t.provider_tax_id}</code> : <span className="text-gray-400">-</span> },
     { key: 'total_amount', header: 'Total', ordenable: true, render: (t: Ticket) => <span className="font-medium text-green-700">{dinero(t.total_amount)}</span> },
     { key: 'tax_amount', header: 'IVA', render: (t: Ticket) => <span className="text-gray-600">{dinero(t.tax_amount)}</span> },
+    // Pago (3D): el estado y el monto pagado los calcula el servidor; el
+    // pendiente que se muestra es solo `total - pagado` para lectura, nunca
+    // una regla de cuadre: el servidor rechaza el sobrepago con 409.
+    { key: 'payment_status', header: 'Pago', render: (t: Ticket) => {
+      const estado = estadoPagoDe(t);
+      const pagado = pagadoDe(t);
+      const total = Number(t.total_amount || 0);
+      const pendiente = Math.max(total - pagado, 0);
+      return (
+        <span>
+          <Badge variant={estado === 'pagado' ? 'success' : estado === 'parcialmente_pagado' ? 'warning' : 'default'}>
+            {ETIQUETAS_ESTADO_PAGO[estado]}
+          </Badge>
+          <span className="block text-xs text-gray-600">
+            {dinero(pagado)} pagado
+            {estado !== 'pagado' && total > 0 ? ` · ${dinero(pendiente)} pendiente` : ''}
+          </span>
+        </span>
+      );
+    } },
     // `fecha()`, no `new Date(...).toLocaleDateString()`. El segundo pinta el
     // dia ANTERIOR en cualquier zona detras de UTC: un gasto del 1 de octubre
     // sale como 30 de septiembre. MEDIDO el 2026-10-12. Ver `utils/format.ts`.
@@ -525,6 +665,9 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     { key: 'category', header: 'Categoría', ordenable: true, render: (t: Ticket) => t.category ? <Badge>{t.category}</Badge> : <span className="text-red-500 text-xs uppercase">SIN CLASIFICAR</span> },
     { key: 'actions', header: 'Acciones', render: (t: Ticket) => (
       <div className="flex gap-2">
+        {puede('conciliar') && (
+          <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); void abrirPago(t); }}>Pagar</BotonAccion>
+        )}
         {puede('editar') && (
           <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</BotonAccion>
         )}
@@ -1040,6 +1183,147 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Pago del ticket (3D). Aplicar y revertir pasan por el servidor, que
+          recalcula `paid_amount` y `payment_status` y rechaza el sobrepago.
+          La lista de asignaciones es la del servidor (`porTicket`), no un
+          cálculo local. */}
+      <Modal
+        isOpen={pagoTicket !== null}
+        onClose={() => { setPagoTicket(null); setPagoError(null); setRevertirId(null); }}
+        title={pagoTicket ? `Pago · ${pagoTicket.provider_name} · ${dinero(pagoTicket.total_amount)}` : 'Pago del ticket'}
+      >
+        {pagoTicket && (
+          <div className="space-y-4">
+            {pagoError && (
+              <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-lg text-sm" role="alert">
+                {pagoError}
+              </div>
+            )}
+            <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+              <p>
+                Estado:{' '}
+                <Badge variant={estadoPagoDe(pagoTicket) === 'pagado' ? 'success' : estadoPagoDe(pagoTicket) === 'parcialmente_pagado' ? 'warning' : 'default'}>
+                  {ETIQUETAS_ESTADO_PAGO[estadoPagoDe(pagoTicket)]}
+                </Badge>
+                {' '}· Pagado: <strong>{dinero(pagadoDe(pagoTicket))}</strong>
+                {' '}· Total: <strong>{dinero(pagoTicket.total_amount)}</strong>
+                {pagoTicket.last_payment_at ? ` · Último pago: ${fecha(pagoTicket.last_payment_at)}` : ''}
+              </p>
+            </div>
+
+            {pagoCargando && pagoAsignaciones.length === 0 ? (
+              <Loading />
+            ) : (
+              <>
+                {pagoAsignaciones.length > 0 && (
+                  <div>
+                    <p className="text-sm font-medium text-gray-700 mb-2">Asignaciones</p>
+                    <div className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                      {pagoAsignaciones.map((a) => (
+                        <div key={a.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                          <div className="min-w-0 text-gray-700">
+                            <span className="font-medium">{dinero(a.allocated_amount)}</span>
+                            {' '}· {fecha(a.allocation_date)}
+                            {a.payment_source_nombre ? ` · ${a.payment_source_nombre}` : ''}
+                            {a.status === 'revertido' ? ' · revertida' : ''}
+                            {a.notes ? <span className="block text-xs text-gray-500">{a.notes}</span> : null}
+                          </div>
+                          {a.status === 'aplicado' && puede('conciliar') && (
+                            revertirId === a.id ? (
+                              <div className="flex shrink-0 items-center gap-2">
+                                <Input
+                                  value={motivoRevertir}
+                                  onChange={e => setMotivoRevertir(e.target.value)}
+                                  placeholder="Motivo (opcional)"
+                                />
+                                <BotonAccion accion="eliminar" size="sm" disabled={pagoCargando} onClick={() => void handleRevertirPago(a.id)}>
+                                  Confirmar
+                                </BotonAccion>
+                                <Button variant="secondary" size="sm" onClick={() => { setRevertirId(null); setMotivoRevertir(''); }}>
+                                  Cancelar
+                                </Button>
+                              </div>
+                            ) : (
+                              <BotonAccion accion="eliminar" size="sm" onClick={() => { setRevertirId(a.id); setMotivoRevertir(''); }}>
+                                Revertir
+                              </BotonAccion>
+                            )
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {puede('conciliar') && estadoPagoDe(pagoTicket) !== 'pagado' && (
+                  <form onSubmit={handleAplicarPago} className="space-y-4">
+                    <p className="text-sm font-medium text-gray-700">Registrar pago</p>
+                    {pagoFuentes.length === 0 ? (
+                      <p className="text-sm text-amber-800">
+                        No hay fuentes de pago activas en esta empresa. Regístrelas en
+                        Banco → Fuentes de pago antes de registrar un pago.
+                      </p>
+                    ) : (
+                      <>
+                        <Select
+                          label="Fuente de pago"
+                          value={pagoForm.payment_source_id}
+                          onChange={e => setPagoForm({ ...pagoForm, payment_source_id: e.target.value })}
+                          options={[
+                            { value: '', label: 'Seleccione una fuente' },
+                            ...pagoFuentes.map((f) => ({ value: f.id, label: `${f.nombre} · ${f.moneda}` })),
+                          ]}
+                          required
+                        />
+                        <div className="grid grid-cols-2 gap-4">
+                          <Input
+                            label="Monto"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={pagoForm.allocated_amount}
+                            onChange={e => setPagoForm({ ...pagoForm, allocated_amount: e.target.value })}
+                            required
+                            placeholder="0.00"
+                          />
+                          <Input
+                            label="Fecha"
+                            type="date"
+                            value={pagoForm.allocation_date}
+                            onChange={e => setPagoForm({ ...pagoForm, allocation_date: e.target.value })}
+                            required
+                          />
+                        </div>
+                        <Input
+                          label="ID del movimiento bancario (opcional)"
+                          value={pagoForm.bank_transaction_id}
+                          onChange={e => setPagoForm({ ...pagoForm, bank_transaction_id: e.target.value })}
+                          placeholder="UUID del movimiento, si el pago cruza con el banco"
+                        />
+                        <Input
+                          label="Notas (opcional)"
+                          value={pagoForm.notes}
+                          onChange={e => setPagoForm({ ...pagoForm, notes: e.target.value })}
+                        />
+                        <div className="flex justify-end gap-3 pt-4 border-t">
+                          <Button variant="secondary" type="button" onClick={() => setPagoTicket(null)}>Cerrar</Button>
+                          <Button type="submit" disabled={pagoCargando || !pagoForm.payment_source_id}>
+                            {pagoCargando ? 'Guardando...' : 'Aplicar pago'}
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </form>
+                )}
+                {estadoPagoDe(pagoTicket) === 'pagado' && (
+                  <p className="text-sm text-gray-600">Este ticket ya está pagado en su totalidad.</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* Modal Confirmar Eliminación */}

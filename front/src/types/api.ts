@@ -209,6 +209,13 @@ export interface Ticket {
   /** Aviso calculado antes de persistir. No es un veredicto. */
   advertencia_duplicado_fiscal: string | null;
   estado_conciliacion: string | null;
+  /** Liquidación del ticket (3B/3C, migración 0033). Los calcula el servidor
+   *  al aplicar/revertir una asignación; la pantalla solo los muestra, nunca
+   *  los recalcula. Opcionales para que una respuesta antigua sin estos campos
+   *  siga tipando: sin ellos el estado se lee como 'pendiente_pago'. */
+  paid_amount?: string | null;
+  payment_status?: EstadoPagoTicket | string | null;
+  last_payment_at?: string | null;
   periodo_cerrado_override: boolean;
   periodo_cerrado_motivo: string | null;
   periodo_cerrado_autorizado_por: string | null;
@@ -526,20 +533,22 @@ export interface TicketUpdate {
   items?: LineaTicketUpdate[];
 }
 
+/** Debe coincidir con app/core/enums.py::TipoMovimientoBancario (3C).
+ *  La lista anterior traía valores que el backend nunca produce
+ *  ('traspaso_entre_cuentas', 'deposito_cliente', 'devolucion',
+ *  'no_identificado') y le faltaba 'abono_operativo': clasificar con uno de
+ *  esos valores era un 422. */
 export type TipoMovimientoBancario =
   | 'cargo_operativo'
-  | 'comision_bancaria'
-  | 'pago_tarjeta'
-  | 'traspaso_entre_cuentas'
+  | 'abono_operativo'
   | 'transferencia_interna'
-  | 'deposito_cliente'
-  | 'devolucion'
-  | 'ajuste_bancario'
-  | 'interes_bancario'
-  | 'impuesto_bancario'
+  | 'pago_tarjeta'
   | 'fondeo_caja_chica'
   | 'retiro_caja_chica'
-  | 'no_identificado'
+  | 'comision_bancaria'
+  | 'interes_bancario'
+  | 'impuesto_bancario'
+  | 'ajuste_bancario'
   | 'pendiente_clasificar';
 
 export interface BankTransaction {
@@ -579,7 +588,17 @@ export interface BankTransferLinkRequest {
   notes?: string | null;
 }
 
-export type TipoFuentePago = 'efectivo' | 'cuenta_bancaria' | 'tarjeta' | 'caja_chica' | 'otro';
+/** Debe coincidir con app/core/enums.py::TipoFuentePago (3C).
+ *  La lista anterior traía 'tarjeta', que el backend no acepta: las tarjetas
+ *  son 'tarjeta_credito' o 'tarjeta_debito', y crear una fuente 'tarjeta'
+ *  era un 422. */
+export type TipoFuentePago =
+  | 'cuenta_bancaria'
+  | 'caja_chica'
+  | 'tarjeta_credito'
+  | 'tarjeta_debito'
+  | 'efectivo'
+  | 'otro';
 export interface PaymentSource {
   id: string;
   company_id: string;
@@ -657,13 +676,25 @@ export interface PaymentAllocationApplyRequest {
   idempotency_key?: string | null;
 }
 
+/** Debe coincidir con app/schemas/payment_allocation.py::PaymentAllocationResult.
+ *  Antes decía `applied_amount` y le faltaban `payment_source_id` y `status`:
+ *  el servidor devuelve `allocated_amount`. */
 export interface PaymentAllocationResult {
   allocation_id: string;
   ticket_id: string;
+  payment_source_id: string;
+  status: EstadoAsignacionPago;
+  allocated_amount: string;
   ticket_paid_amount: string;
   ticket_payment_status: EstadoPagoTicket;
-  applied_amount: string;
   idempotent: boolean;
+}
+
+/** Body de POST /payment-allocations/{id}/revert.
+ *  Debe coincidir con app/schemas/payment_allocation.py::PaymentAllocationRevertIn. */
+export interface PaymentAllocationRevertRequest {
+  allocation_id: string;
+  reason?: string | null;
 }
 
 export interface BankTransactionCreate {

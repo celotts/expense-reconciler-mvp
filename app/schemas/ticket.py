@@ -493,6 +493,14 @@ class TicketResponse(BaseModel):
     advertencia_duplicado_fiscal: str | None = None
     # Estado sincronizado desde conciliaciones (PENDIENTE/CONCILIADO/CON_DISCREPANCIA).
     estado_conciliacion: str | None = None
+    # Liquidación del ticket (3B/3C, migración 0033, aditivo: solo se exponen
+    # columnas que ya existen en el modelo). Los calcula el servidor al
+    # aplicar/revertir una asignación; la pantalla los muestra sin recalcular
+    # nada. Sin estos campos, la tabla de tickets no puede pintar el estado de
+    # pago por fila sin una petición por ticket.
+    paid_amount: Decimal = Decimal("0.00")
+    payment_status: str = "pendiente_pago"
+    last_payment_at: datetime | None = None
     # Override trazable de periodo cerrado: solicitud y auditoria del override.
     periodo_cerrado_override: bool = False
     periodo_cerrado_motivo: str | None = None

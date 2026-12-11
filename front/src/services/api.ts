@@ -5,6 +5,10 @@ import type {
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   ReporteExactitud,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  BankTransactionClassificationUpdate, BankTransferLinkRequest,
+  PaymentSource, PaymentSourceCreate, PaymentSourceUpdate, TipoFuentePago,
+  PaymentAllocation, PaymentAllocationApplyRequest, PaymentAllocationRevertRequest,
+  PaymentAllocationResult,
   Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
   EstadoCuentaPreview, ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
@@ -730,6 +734,24 @@ export const bankTransactionsApi = {
   }),
   delete: (id: string) => fetchApi<void>(`/bank-transactions/${id}`, { method: 'DELETE' }),
 
+  /** Clasifica un movimiento (3D). `exclude_from_reconciliation: null` es
+   *  "automático": el servidor excluye salvo transferencia interna sin
+   *  contraparte. La empresa sale de `X-Company-ID`, no del cuerpo. */
+  clasificar: (id: string, datos: BankTransactionClassificationUpdate) =>
+    fetchApi<BankTransaction>(`/bank-transactions/${id}/classification`, {
+      method: 'PATCH',
+      body: JSON.stringify(datos),
+    }),
+
+  /** Vincula dos movimientos como transferencia interna (3D). El servidor
+   *  clasifica AMBOS como `transferencia_interna` y los excluye de la
+   *  conciliación; exige montos opuestos exactos y fechas a ≤2 días (409). */
+  vincularTransferencia: (id: string, datos: BankTransferLinkRequest) =>
+    fetchApi<BankTransaction>(`/bank-transactions/${id}/link-transfer`, {
+      method: 'POST',
+      body: JSON.stringify(datos),
+    }),
+
   // Preview CSV import
   importCsvPreview: (file: File, options: {
     date_column?: string;
@@ -776,6 +798,70 @@ export const bankTransactionsApi = {
       body: formData,
     });
   },
+};
+
+// Fuentes de pago (3D, backend 3C). La empresa activa la inyecta `fetchApi`
+// en X-Company-ID; no se manda en el cuerpo ni en la query. La escritura
+// pasa por la guardia global del backend (`/payment-sources` => ADMINISTRAR),
+// así que en UI se esconde tras `puede('administrar')`, igual que bancos.
+export const paymentSourcesApi = {
+  list: (incluirInactivas = false, tipo?: TipoFuentePago) => {
+    const q = new URLSearchParams();
+    if (incluirInactivas) q.append('incluir_inactivas', 'true');
+    if (tipo) q.append('tipo', tipo);
+    const params = q.toString();
+    return fetchApi<PaymentSource[]>(`/payment-sources/${params ? `?${params}` : ''}`);
+  },
+  create: (datos: PaymentSourceCreate) => fetchApi<PaymentSource>('/payment-sources/', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  update: (id: string, datos: PaymentSourceUpdate) => fetchApi<PaymentSource>(`/payment-sources/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(datos),
+  }),
+  desactivar: (id: string) => fetchApi<PaymentSource>(`/payment-sources/${id}/desactivar`, {
+    method: 'POST',
+  }),
+  reactivar: (id: string) => fetchApi<PaymentSource>(`/payment-sources/${id}/reactivar`, {
+    method: 'POST',
+  }),
+};
+
+// Asignaciones de pago en tickets (3D, backend 3B/3C). La empresa sale de
+// X-Company-ID, nunca del cuerpo: el schema del servidor lo prohibe
+// (`extra="forbid"` en PaymentAllocationApplyIn).
+export const paymentAllocationsApi = {
+  /** Aplica un pago a un ticket. La clave de idempotencia la genera el cliente
+   *  cuando no viene: sin ella, reintentar tras un error de red crearía una
+   *  segunda asignación. Viaja en el body (el servidor también acepta el
+   *  header `Idempotency-Key`, que debe coincidir si ambos vienen). */
+  aplicar: (datos: PaymentAllocationApplyRequest) => {
+    const clave = datos.idempotency_key
+      ?? (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `pago-${Date.now()}-${Math.floor(Math.random() * 1e9)}`);
+    return fetchApi<PaymentAllocationResult>('/payment-allocations/', {
+      method: 'POST',
+      body: JSON.stringify({ ...datos, idempotency_key: clave }),
+    });
+  },
+  list: (filtros?: { ticket_id?: string; status?: 'aplicado' | 'revertido' }) => {
+    const q = new URLSearchParams();
+    if (filtros?.ticket_id) q.append('ticket_id', filtros.ticket_id);
+    if (filtros?.status) q.append('status', filtros.status);
+    const params = q.toString();
+    return fetchApi<PaymentAllocation[]>(`/payment-allocations/${params ? `?${params}` : ''}`);
+  },
+  porTicket: (ticketId: string) =>
+    fetchApi<PaymentAllocation[]>(`/payment-allocations/by-ticket/${ticketId}`),
+  /** Revierte una asignación. El `allocation_id` del body debe coincidir con
+   *  la ruta (409 si no). Revertir dos veces es idempotente en el servidor. */
+  revertir: (allocationId: string, motivo?: string) =>
+    fetchApi<PaymentAllocationResult>(`/payment-allocations/${allocationId}/revert`, {
+      method: 'POST',
+      body: JSON.stringify({ allocation_id: allocationId, reason: motivo ?? null } satisfies PaymentAllocationRevertRequest),
+    }),
 };
 
 // Catalogo de bancos y cuentas de la empresa.
@@ -984,6 +1070,10 @@ export type {
   Ticket, TicketCreate, TicketUpdate, TicketReviewQueue, TicketReviewRequest,
   LineaTicketUpdate,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  BankTransactionClassificationUpdate, BankTransferLinkRequest,
+  PaymentSource, PaymentSourceCreate, PaymentSourceUpdate, TipoFuentePago,
+  PaymentAllocation, PaymentAllocationApplyRequest, PaymentAllocationRevertRequest,
+  PaymentAllocationResult, EstadoPagoTicket, EstadoAsignacionPago, TipoMovimientoBancario,
   Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
   FilaPropuesta, CandidatoCuenta, EstadoCuentaPreview, FilaConfirmada,
   ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
