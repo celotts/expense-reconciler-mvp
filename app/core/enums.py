@@ -495,3 +495,57 @@ class EstadoEmpresa(str, Enum):
     ACTIVO = "activo"
     INACTIVO = "inactivo"
     ELIMINADO = "eliminado"
+
+class EstadoPagoTicket(str, Enum):
+    """Estado de liquidacion/pago de un ticket.
+
+    Convive con `estado_conciliacion` durante la transicion: conciliacion bancaria
+    y liquidacion son capas distintas. `pagado` no elimina la evidencia de match.
+    """
+
+    PENDIENTE_PAGO = "pendiente_pago"
+    PARCIALMENTE_PAGADO = "parcialmente_pagado"
+    PAGADO = "pagado"
+
+
+class TipoFuentePago(str, Enum):
+    """Origen del dinero usado para liquidar tickets."""
+
+    CUENTA_BANCARIA = "cuenta_bancaria"
+    CAJA_CHICA = "caja_chica"
+    TARJETA_CREDITO = "tarjeta_credito"
+    TARJETA_DEBITO = "tarjeta_debito"
+    EFECTIVO = "efectivo"
+    OTRO = "otro"
+
+
+class EstadoAsignacionPago(str, Enum):
+    """Estado de una asignacion de pago. Revertido conserva trazabilidad."""
+
+    APLICADO = "aplicado"
+    REVERTIDO = "revertido"
+
+
+class TipoMovimientoBancario(str, Enum):
+    """Clasificacion operativa del movimiento bancario para evitar doble conteo."""
+
+    CARGO_OPERATIVO = "cargo_operativo"
+    ABONO_OPERATIVO = "abono_operativo"
+    TRANSFERENCIA_INTERNA = "transferencia_interna"
+    PAGO_TARJETA = "pago_tarjeta"
+    FONDEO_CAJA_CHICA = "fondeo_caja_chica"
+    RETIRO_CAJA_CHICA = "retiro_caja_chica"
+    COMISION_BANCARIA = "comision_bancaria"
+    INTERES_BANCARIO = "interes_bancario"
+    IMPUESTO_BANCARIO = "impuesto_bancario"
+    AJUSTE_BANCARIO = "ajuste_bancario"
+    PENDIENTE_CLASIFICAR = "pendiente_clasificar"
+
+
+class OrigenClasificacionMovimiento(str, Enum):
+    """Como se determino la clasificacion del movimiento bancario."""
+
+    MANUAL = "manual"
+    REGLA = "regla"
+    IMPORTACION = "importacion"
+    SISTEMA = "sistema"

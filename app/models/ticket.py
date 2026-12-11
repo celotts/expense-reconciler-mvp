@@ -361,6 +361,18 @@ class TicketModel(Base):
         String(30), nullable=False, default="PENDIENTE"
     )
 
+    # --- Liquidacion / origen del dinero (0033, aditivo) ----------------
+    # Capa de pago separada de la conciliacion bancaria. `pagado` puede convivir
+    # con `estado_conciliacion=CONCILIADO` durante la transicion.
+    payment_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pendiente_pago"
+    )
+    paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    payment_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="MXN")
+    last_payment_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+
     # --- Datos fiscales del CFDI (0032) ----------------------------------
     #
     # Son la respuesta al documento, no una opinion sobre el. `uuid_fiscal` es
@@ -442,6 +454,13 @@ class TicketModel(Base):
     # `reemplaza_a IS NULL`: con un `uselist=False` sobre la coleccion entera, un
     # ticket con dos versiones lanzaria `MultipleResultsFound`, que es un error
     # de programacion donde deberia haber una respuesta.
+    payment_allocations = relationship(
+        "TicketPaymentAllocationModel",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     @property
     def documento(self):
         """El papel vigente, o `None` si este ticket se tecleo a mano.

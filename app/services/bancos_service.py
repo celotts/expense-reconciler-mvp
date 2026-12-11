@@ -25,6 +25,7 @@ from sqlalchemy.orm import selectinload
 from app.core.enums import RolEmpresa
 from app.models.banco import BancoModel, CuentaBancariaModel
 from app.schemas.bancos import BancoCreate, BancoUpdate, CuentaCreate, CuentaUpdate
+from app.services.auditoria import registrar_auditoria
 
 
 class BancoNoRegistrado(ValueError):
@@ -57,7 +58,13 @@ async def listar_bancos(
     )
 
 
-async def crear_banco(db: AsyncSession, datos: BancoCreate) -> BancoModel:
+async def crear_banco(
+    db: AsyncSession,
+    datos: BancoCreate,
+    *,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
+) -> BancoModel:
     banco = BancoModel(
         nombre=datos.nombre.strip(),
         alias=datos.alias.strip(),
@@ -65,6 +72,22 @@ async def crear_banco(db: AsyncSession, datos: BancoCreate) -> BancoModel:
     )
     db.add(banco)
     try:
+        await db.flush()
+        await registrar_auditoria(
+            accion="crear_banco",
+            modulo="bancos",
+            usuario_id=str(actor_id) if actor_id else None,
+            rol=actor_rol,
+            registro_afectado=str(banco.id),
+            detalles={
+                "descripcion": f"Creó el banco {banco.nombre}",
+                "banco_id": str(banco.id),
+                "nombre": banco.nombre,
+                "alias": banco.alias,
+                "activo": banco.activo,
+            },
+            db=db,
+        )
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -74,16 +97,39 @@ async def crear_banco(db: AsyncSession, datos: BancoCreate) -> BancoModel:
 
 
 async def actualizar_banco(
-    db: AsyncSession, banco: BancoModel, datos: BancoUpdate
+    db: AsyncSession,
+    banco: BancoModel,
+    datos: BancoUpdate,
+    *,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
 ) -> BancoModel:
     cambios = datos.model_dump(exclude_unset=True)
     if "nombre" in cambios:
         cambios["nombre"] = cambios["nombre"].strip()
     if "alias" in cambios and cambios["alias"] is not None:
         cambios["alias"] = cambios["alias"].strip()
+    antes = {campo: getattr(banco, campo) for campo in cambios}
     for campo, valor in cambios.items():
         setattr(banco, campo, valor)
     try:
+        if cambios:
+            await registrar_auditoria(
+                accion="actualizar_banco",
+                modulo="bancos",
+                usuario_id=str(actor_id) if actor_id else None,
+                rol=actor_rol,
+                registro_afectado=str(banco.id),
+                detalles={
+                    "descripcion": f"Actualizó el banco {banco.nombre}",
+                    "banco_id": str(banco.id),
+                    "nombre": banco.nombre,
+                    "campos_modificados": list(cambios.keys()),
+                    "antes": antes,
+                    "despues": cambios,
+                },
+                db=db,
+            )
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -178,7 +224,12 @@ def digitos_de_documento(texto: str | None) -> str:
 
 
 async def crear_cuenta(
-    db: AsyncSession, company_id: UUID, datos: CuentaCreate
+    db: AsyncSession,
+    company_id: UUID,
+    datos: CuentaCreate,
+    *,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
 ) -> CuentaBancariaModel:
     banco = await banco_por_id(db, datos.banco_id)
     if banco is None or not banco.activo:
@@ -195,6 +246,26 @@ async def crear_cuenta(
     )
     db.add(cuenta)
     try:
+        await db.flush()
+        await registrar_auditoria(
+            accion="crear_cuenta_bancaria",
+            modulo="bancos",
+            usuario_id=str(actor_id) if actor_id else None,
+            rol=actor_rol,
+            registro_afectado=str(cuenta.id),
+            detalles={
+                "descripcion": f"Creó la cuenta bancaria {cuenta.alias} terminada en {cuenta.ultimos4}",
+                "company_id": str(company_id),
+                "cuenta_id": str(cuenta.id),
+                "banco_id": str(cuenta.banco_id),
+                "alias": cuenta.alias,
+                "numero_cuenta_masked": enmascarar(cuenta.numero_cuenta),
+                "ultimos4": cuenta.ultimos4,
+                "clabe_masked": enmascarar(cuenta.clabe),
+                "activa": cuenta.activa,
+            },
+            db=db,
+        )
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -204,7 +275,12 @@ async def crear_cuenta(
 
 
 async def actualizar_cuenta(
-    db: AsyncSession, cuenta: CuentaBancariaModel, datos: CuentaUpdate
+    db: AsyncSession,
+    cuenta: CuentaBancariaModel,
+    datos: CuentaUpdate,
+    *,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
 ) -> CuentaBancariaModel:
     cambios = datos.model_dump(exclude_unset=True)
     if "alias" in cambios and cambios["alias"] is not None:
@@ -219,15 +295,116 @@ async def actualizar_cuenta(
         numero = cambios["numero_cuenta"].strip()
         cambios["numero_cuenta"] = numero
         cambios["ultimos4"] = ultimos_cuatro(numero)
+    antes: dict[str, object] = {}
+    despues: dict[str, object] = {}
     for campo, valor in cambios.items():
+        anterior = getattr(cuenta, campo)
+        if campo == "numero_cuenta":
+            antes["numero_cuenta_masked"] = enmascarar(anterior)
+            despues["numero_cuenta_masked"] = enmascarar(valor)
+            antes["ultimos4"] = cuenta.ultimos4
+            despues["ultimos4"] = cambios["ultimos4"]
+        elif campo == "clabe":
+            antes["clabe_masked"] = enmascarar(anterior)
+            despues["clabe_masked"] = enmascarar(valor)
+        else:
+            antes[campo] = anterior
+            despues[campo] = valor
         setattr(cuenta, campo, valor)
     try:
+        if cambios:
+            await registrar_auditoria(
+                accion="actualizar_cuenta_bancaria",
+                modulo="bancos",
+                usuario_id=str(actor_id) if actor_id else None,
+                rol=actor_rol,
+                registro_afectado=str(cuenta.id),
+                detalles={
+                    "descripcion": f"Actualizó la cuenta bancaria {cuenta.alias} terminada en {cuenta.ultimos4}",
+                    "company_id": str(cuenta.company_id),
+                    "cuenta_id": str(cuenta.id),
+                    "banco_id": str(cuenta.banco_id),
+                    "campos_modificados": list(cambios.keys()),
+                    "antes": antes,
+                    "despues": despues,
+                },
+                db=db,
+            )
         await db.commit()
     except IntegrityError as exc:
         # La restriccion (empresa, banco, numero) vive en la base: dos cuentas
         # con el mismo numero en la misma empresa no son dos verdades.
         await db.rollback()
         raise ValueError("Esa cuenta ya esta registrada en la empresa") from exc
+    await db.refresh(cuenta)
+    return cuenta
+
+
+async def cambiar_estado_banco(
+    db: AsyncSession,
+    banco: BancoModel,
+    *,
+    activo: bool,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
+) -> BancoModel:
+    antes = banco.activo
+    banco.activo = activo
+    if antes != activo:
+        await registrar_auditoria(
+            accion="reactivar_banco" if activo else "desactivar_banco",
+            modulo="bancos",
+            usuario_id=str(actor_id) if actor_id else None,
+            rol=actor_rol,
+            registro_afectado=str(banco.id),
+            detalles={
+                "descripcion": (
+                    f"{'Reactivó' if activo else 'Desactivó'} el banco {banco.nombre}"
+                ),
+                "banco_id": str(banco.id),
+                "nombre": banco.nombre,
+                "antes": {"activo": antes},
+                "despues": {"activo": activo},
+            },
+            db=db,
+        )
+    await db.commit()
+    await db.refresh(banco)
+    return banco
+
+
+async def cambiar_estado_cuenta(
+    db: AsyncSession,
+    cuenta: CuentaBancariaModel,
+    *,
+    activa: bool,
+    actor_id: UUID | None = None,
+    actor_rol: str | None = None,
+) -> CuentaBancariaModel:
+    antes = cuenta.activa
+    cuenta.activa = activa
+    if antes != activa:
+        await registrar_auditoria(
+            accion="reactivar_cuenta_bancaria" if activa else "desactivar_cuenta_bancaria",
+            modulo="bancos",
+            usuario_id=str(actor_id) if actor_id else None,
+            rol=actor_rol,
+            registro_afectado=str(cuenta.id),
+            detalles={
+                "descripcion": (
+                    f"{'Reactivó' if activa else 'Desactivó'} la cuenta bancaria {cuenta.alias} terminada en {cuenta.ultimos4}"
+                ),
+                "company_id": str(cuenta.company_id),
+                "cuenta_id": str(cuenta.id),
+                "banco_id": str(cuenta.banco_id),
+                "alias": cuenta.alias,
+                "ultimos4": cuenta.ultimos4,
+                "antes": {"activa": antes},
+                "despues": {"activa": activa},
+            },
+            db=db,
+        )
+    await db.commit()
     await db.refresh(cuenta)
     return cuenta
 

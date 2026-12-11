@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa } from '../contextos/EmpresaContexto';
-import { Button, Card, Input, Modal, Select, Table } from '../components/ui';
+import { Button, Card, Input, Modal, Select, Table, Paginacion, POR_PAGINA } from '../components/ui';
 import { BotonAccion } from '../components/BotonAccion';
 import { usuariosApi } from '../services/usuarios';
 import type {
@@ -69,6 +69,8 @@ export function Mantenimiento({
   const [aviso, setAviso] = useState('');
   const [modal, setModal] = useState<'crear' | 'editar' | 'reset' | 'asignar' | null>(modalInicial);
   const [seleccionado, setSeleccionado] = useState<Usuario | null>(seleccionadoInicial);
+  const [paginaUsuarios, setPaginaUsuarios] = useState(0);
+  const [paginaRoles, setPaginaRoles] = useState(0);
 
   const [nuevo, setNuevo] = useState<UsuarioCreate>({
     email: '', nombre: '', password: '', perfil: '', grupo: '',
@@ -95,6 +97,10 @@ export function Mantenimiento({
       setError(e instanceof Error ? e.message : 'No se pudieron cargar las cuentas');
     });
   }, [companyId, usuariosIniciales, membresiasIniciales, recargar]);
+
+  useEffect(() => {
+    setPaginaRoles(0);
+  }, [companyId]);
 
   function ejecutar(fn: () => Promise<void>, mensaje: string): void {
     setError('');
@@ -224,9 +230,10 @@ export function Mantenimiento({
                 ),
               },
             ]}
-            data={usuarios}
+            data={usuarios.slice(paginaUsuarios * POR_PAGINA, (paginaUsuarios + 1) * POR_PAGINA)}
             keyField="id"
           />
+          <Paginacion pagina={paginaUsuarios} total={usuarios.length} onCambiar={setPaginaUsuarios} etiqueta="usuarios" />
         </Card>
       ) : (
         <Card>
@@ -261,10 +268,15 @@ export function Mantenimiento({
                     <BotonAccion
                       size="sm"
                       accion={m.activo ? 'dar-de-baja' : 'reactivar'}
-                      onClick={() => ejecutar(
-                        () => usuariosApi.actualizarMembresia(m.user_id, { activo: !m.activo }, firma).then(() => undefined),
-                        m.activo ? 'Acceso retirado en esta empresa.' : 'Acceso restaurado en esta empresa.',
-                      )}
+                      onClick={() => {
+                        if (m.activo && !window.confirm(`¿Dar de baja el acceso de "${m.email}" en esta empresa?`)) {
+                          return;
+                        }
+                        ejecutar(
+                          () => usuariosApi.actualizarMembresia(m.user_id, { activo: !m.activo }, firma).then(() => undefined),
+                          m.activo ? 'Acceso retirado en esta empresa.' : 'Acceso restaurado en esta empresa.',
+                        );
+                      }}
                     >
                       {m.activo ? 'Dar de baja' : 'Reactivar'}
                     </BotonAccion>
@@ -272,9 +284,10 @@ export function Mantenimiento({
                 ),
               },
             ]}
-            data={membresias}
+            data={membresias.slice(paginaRoles * POR_PAGINA, (paginaRoles + 1) * POR_PAGINA)}
             keyField="user_id"
           />
+          <Paginacion pagina={paginaRoles} total={membresias.length} onCambiar={setPaginaRoles} etiqueta="accesos" />
         </Card>
       )}
 

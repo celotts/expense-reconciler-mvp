@@ -36,7 +36,7 @@ import { useSesion } from '../contextos/SesionContexto';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import {
-  Badge, Button, Card, EmptyState, Input, Loading, Modal, Select, Table,
+  Badge, Button, Card, EmptyState, Input, Loading, Modal, Select, Table, Paginacion, POR_PAGINA,
 } from '../components/ui';
 import { BotonAccion } from '../components/BotonAccion';
 import { dinero, fecha, fechaHora } from '../utils/format';
@@ -161,6 +161,8 @@ export function CajaChica({
       : '');
 
   const [cajas, setCajas] = useState<CajaChicaItem[]>(cajasIniciales ?? []);
+  const [paginaCajas, setPaginaCajas] = useState(0);
+  const [paginaMovimientos, setPaginaMovimientos] = useState(0);
   const [seleccionada, setSeleccionada] = useState<CajaChicaConMovimientos | null>(cajaInicial);
   const [conciliacion, setConciliacion] = useState<ConciliacionCajaResponse | null>(null);
   const [efectivoContado, setEfectivoContado] = useState('');
@@ -211,6 +213,7 @@ export function CajaChica({
       setSeleccionada(detalle);
       setEfectivoContado(detalle.efectivo_contado ?? '');
       setConciliacion(await cajaChicaApi.conciliacionBancaria(id));
+      setPaginaMovimientos(0);
       setPestana('cajas');
     } catch (e) {
       setError(mensajeDeError(e, 'No se pudo abrir la caja chica'));
@@ -240,6 +243,11 @@ export function CajaChica({
     return () => { vivo = false; };
     // `seleccionada` se lee solo para evitar abrir otra caja cuando ya hay una.
   }, [companyId, cajasIniciales, seleccionarCaja]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setPaginaCajas(0);
+    setPaginaMovimientos(0);
+  }, [companyId]);
 
   useEffect(() => {
     if (resumenInicial || !companyId) return;
@@ -566,25 +574,28 @@ export function CajaChica({
                 action={companyId && puede('crear') ? { label: 'Crear la primera caja', onClick: () => setModalCaja(true) } : undefined}
               />
             ) : (
-              <Table
-                keyField="id"
-                data={cajas}
-                onRowClick={(caja: CajaChicaItem) => { void seleccionarCaja(caja.id); }}
-                columns={[
-                  { key: 'nombre', header: 'Caja', render: (caja: CajaChicaItem) => <span className="font-medium">{caja.nombre}</span> },
-                  { key: 'saldo_actual', header: 'Saldo', render: (caja: CajaChicaItem) => dinero(caja.saldo_actual) },
-                  {
-                    key: 'estado', header: 'Estado',
-                    render: (caja: CajaChicaItem) => (
-                      <span aria-label={`Estado de la caja: ${ESTADO_LABEL[caja.estado]}`}>
-                        <Badge variant={caja.estado === 'abierta' ? 'info' : caja.estado === 'en_revision' ? 'warning' : 'default'}>
-                          {ESTADO_LABEL[caja.estado]}
-                        </Badge>
-                      </span>
-                    ),
-                  },
-                ]}
-              />
+              <>
+                <Table
+                  keyField="id"
+                  data={cajas.slice(paginaCajas * POR_PAGINA, (paginaCajas + 1) * POR_PAGINA)}
+                  onRowClick={(caja: CajaChicaItem) => { void seleccionarCaja(caja.id); }}
+                  columns={[
+                    { key: 'nombre', header: 'Caja', render: (caja: CajaChicaItem) => <span className="font-medium">{caja.nombre}</span> },
+                    { key: 'saldo_actual', header: 'Saldo', render: (caja: CajaChicaItem) => dinero(caja.saldo_actual) },
+                    {
+                      key: 'estado', header: 'Estado',
+                      render: (caja: CajaChicaItem) => (
+                        <span aria-label={`Estado de la caja: ${ESTADO_LABEL[caja.estado]}`}>
+                          <Badge variant={caja.estado === 'abierta' ? 'info' : caja.estado === 'en_revision' ? 'warning' : 'default'}>
+                            {ESTADO_LABEL[caja.estado]}
+                          </Badge>
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+                <Paginacion pagina={paginaCajas} total={cajas.length} onCambiar={setPaginaCajas} etiqueta="cajas" />
+              </>
             )}
           </Card>
 
@@ -681,42 +692,45 @@ export function CajaChica({
                   {seleccionada.movimientos.length === 0 ? (
                     <EmptyState message="Esta caja todavía no tiene movimientos." />
                   ) : (
-                    <Table
-                      keyField="id"
-                      data={seleccionada.movimientos}
-                      columns={[
-                        {
-                          key: 'created_at', header: 'Fecha',
-                          render: (mov: MovimientoCaja) => fechaHora(mov.created_at),
-                        },
-                        {
-                          key: 'tipo', header: 'Tipo',
-                          render: (mov: MovimientoCaja) => TIPO_LABEL[mov.tipo],
-                        },
-                        {
-                          key: 'monto', header: 'Monto',
-                          render: (mov: MovimientoCaja) => (
-                            <span className={mov.tipo === 'gasto_ticket' || mov.tipo === 'cierre' ? 'text-red-700' : ''}>
-                              {dinero(mov.monto)}
-                            </span>
-                          ),
-                        },
-                        {
-                          key: 'origen', header: 'Origen',
-                          render: (mov: MovimientoCaja) => mov.banco_nombre
-                            ? `Banco: ${mov.banco_nombre}${mov.referencia_bancaria ? ` (${mov.referencia_bancaria})` : ''}`
-                            : mov.origen_fondo || '—',
-                        },
-                        {
-                          key: 'ticket', header: 'Ticket',
-                          render: (mov: MovimientoCaja) => mov.ticket_id ?? '—',
-                        },
-                        {
-                          key: 'notas', header: 'Notas',
-                          render: (mov: MovimientoCaja) => mov.notas ?? '—',
-                        },
-                      ]}
-                    />
+                    <>
+                      <Table
+                        keyField="id"
+                        data={seleccionada.movimientos.slice(paginaMovimientos * POR_PAGINA, (paginaMovimientos + 1) * POR_PAGINA)}
+                        columns={[
+                          {
+                            key: 'created_at', header: 'Fecha',
+                            render: (mov: MovimientoCaja) => fechaHora(mov.created_at),
+                          },
+                          {
+                            key: 'tipo', header: 'Tipo',
+                            render: (mov: MovimientoCaja) => TIPO_LABEL[mov.tipo],
+                          },
+                          {
+                            key: 'monto', header: 'Monto',
+                            render: (mov: MovimientoCaja) => (
+                              <span className={mov.tipo === 'gasto_ticket' || mov.tipo === 'cierre' ? 'text-red-700' : ''}>
+                                {dinero(mov.monto)}
+                              </span>
+                            ),
+                          },
+                          {
+                            key: 'origen', header: 'Origen',
+                            render: (mov: MovimientoCaja) => mov.banco_nombre
+                              ? `Banco: ${mov.banco_nombre}${mov.referencia_bancaria ? ` (${mov.referencia_bancaria})` : ''}`
+                              : mov.origen_fondo || '—',
+                          },
+                          {
+                            key: 'ticket', header: 'Ticket',
+                            render: (mov: MovimientoCaja) => mov.ticket_id ?? '—',
+                          },
+                          {
+                            key: 'notas', header: 'Notas',
+                            render: (mov: MovimientoCaja) => mov.notas ?? '—',
+                          },
+                        ]}
+                      />
+                      <Paginacion pagina={paginaMovimientos} total={seleccionada.movimientos.length} onCambiar={setPaginaMovimientos} etiqueta="movimientos" />
+                    </>
                   )}
                 </div>
               </div>

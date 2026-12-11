@@ -968,6 +968,21 @@ export function BankTransactions() {
               />
             )}
 
+            {(estadoPreview.seleccion_requerida || estadoPreview.requiere_confirmacion_cuenta) && puede('administrar') && (
+              <div className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
+                <p>Si la cuenta correcta no está registrada, regístrala y vuelve a leer el estado de cuenta.</p>
+                <div className="mt-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => { setEstadoPreview(null); setEstadoFile(null); setFilasEstado([]); setFilasOmitidas([]); setCuentaEditando(null); setCuentaForm({ banco_id: '', alias: '', numero_cuenta: '', clabe: '' }); setShowCuentaModal(true); }}
+                  >
+                    Registrar cuenta
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {estadoPreview.requiere_confirmacion_cuenta && (
               <label className="flex items-start gap-2 text-sm text-amber-800">
                 <input

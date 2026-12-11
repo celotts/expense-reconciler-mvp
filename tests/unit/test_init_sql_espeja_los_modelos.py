@@ -44,6 +44,8 @@ TABLAS = [
     "bank_transactions",
     "bancos",
     "cuentas_bancarias",
+    "payment_sources",
+    "ticket_payment_allocations",
     "reconciliations",
     "accounting_mappings",
     "scan_files",
@@ -169,6 +171,8 @@ def _columnas_de_los_modelos() -> dict[str, set[str]]:
         SesionActiva,
         UserModel,
         UsuarioEmpresaModel,
+        PaymentSourceModel,
+        TicketPaymentAllocationModel,
     )
 
     por_tabla = [
@@ -183,6 +187,8 @@ def _columnas_de_los_modelos() -> dict[str, set[str]]:
         (UsuarioEmpresaModel, "usuarios_empresas"),
         (TokenRevocado, "tokens_revocados"),
         (SesionActiva, "sesiones_activas"),
+        (PaymentSourceModel, "payment_sources"),
+        (TicketPaymentAllocationModel, "ticket_payment_allocations"),
         (ReconciliationModel, "reconciliations"),
         (AccountingMappingModel, "accounting_mappings"),
         (ScanFileModel, "scan_files"),

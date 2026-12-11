@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.archivo_real import FORMATO_DESCONOCIDO, FORMATO_IMAGEN, FORMATO_PDF, sniff_tipo
 from app.core.database import get_db
-from app.core.deps import EmpresaActiva, UsuarioActual, empresa_activa
+from app.core.deps import EmpresaActiva, RolEnEmpresa, UsuarioActual, empresa_activa
 from app.core.subida import leer_estado_de_cuenta
 from app.models.bank_transaction import BankTransactionModel
 from app.schemas.estado_cuenta import (
@@ -43,6 +43,8 @@ async def previsualizar_estado(
     decimal_separator: str = Form(","),
     thousands_separator: str = Form("."),
     empresa: EmpresaActiva = None,
+    usuario: UsuarioActual = None,
+    rol: RolEnEmpresa = None,
     db: AsyncSession = Depends(get_db),
 ) -> EstadoCuentaPreview:
     contenido = await leer_estado_de_cuenta(file, file.filename or "")
@@ -187,6 +189,26 @@ async def previsualizar_estado(
         fuente=fuente,
         filas=filas,
     )
+    await auditoria.registrar_auditoria(
+        accion="preview_estado_cuenta",
+        modulo="estados_cuenta",
+        usuario_id=str(usuario.id),
+        rol=rol.value,
+        detalles={
+            "descripcion": f"Previsualizó estado de cuenta para {banco.nombre} {elegida.cuenta_numero_masked or elegida.ultimos4}",
+            "company_id": str(empresa),
+            "banco_id": str(elegida.banco_id),
+            "cuenta_id": str(elegida.cuenta_id),
+            "cuenta_ultimos4": elegida.ultimos4,
+            "coincidencia": elegida.coincidencia,
+            "seleccion_requerida": seleccion_requerida,
+            "fuente": fuente,
+            "filas_detectadas": len(filas),
+            "documento_sha256": documento_sha256,
+        },
+        db=db,
+    )
+    await db.commit()
     return EstadoCuentaPreview(
         preview_token=token,
         candidatos=candidatos,

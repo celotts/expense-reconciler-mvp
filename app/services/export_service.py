@@ -13,6 +13,7 @@ from app.core.enums import MATCHED_STATUSES
 from app.core.texto import forzar_texto
 from app.models.accounting_mapping import AccountingMappingModel
 from app.models.bank_transaction import BankTransactionModel
+from app.models.company import CompanyModel
 from app.models.reconciliation import ReconciliationModel
 from app.models.ticket import TicketModel
 
@@ -54,12 +55,26 @@ EXCEL_STANDARD_COLUMNS = [
 ]
 
 
+def _asegurar_empresa(empresa_esperada: UUID | None, company_id: UUID) -> None:
+    if empresa_esperada is not None and empresa_esperada != company_id:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=409, detail="La empresa solicitada no coincide con la empresa activa")
+
+
+async def _asegurar_empresa_existe(db: AsyncSession, company_id: UUID) -> None:
+    existe = (await db.execute(select(CompanyModel.id).where(CompanyModel.id == company_id))).scalar_one_or_none()
+    if existe is None:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="La empresa no existe")
+
+
 async def export_to_excel(
     db: AsyncSession,
     company_id: UUID,
     date_from: date | None = None,
     date_to: date | None = None,
     only_reconciled: bool = True,
+    empresa_esperada: UUID | None = None,
 ) -> bytes:
     """
     Export reconciled data to standard Excel format.
@@ -74,7 +89,9 @@ async def export_to_excel(
     Returns:
         Excel file as bytes
     """
-    data = await _get_reconciliation_data(db, company_id, date_from, date_to, only_reconciled)
+    data = await _get_reconciliation_data(
+        db, company_id, date_from, date_to, only_reconciled, empresa_esperada=empresa_esperada
+    )
     
     df = pd.DataFrame(data, columns=EXCEL_STANDARD_COLUMNS)
     
@@ -96,6 +113,7 @@ async def export_to_contpaqi(
     date_to: date | None = None,
     only_reconciled: bool = True,
     mapping_id: UUID | None = None,
+    empresa_esperada: UUID | None = None,
 ) -> bytes:
     """
     Export reconciled data to CONTPAQI-compatible format.
@@ -113,7 +131,9 @@ async def export_to_contpaqi(
     Returns:
         Excel file as bytes in CONTPAQI format
     """
-    data = await _get_reconciliation_data(db, company_id, date_from, date_to, only_reconciled)
+    data = await _get_reconciliation_data(
+        db, company_id, date_from, date_to, only_reconciled, empresa_esperada=empresa_esperada
+    )
     
     mapping = None
     if mapping_id:
@@ -145,6 +165,7 @@ async def export_generic(
     only_reconciled: bool = True,
     columns: list[str] | None = None,
     column_mapping: dict[str, str] | None = None,
+    empresa_esperada: UUID | None = None,
 ) -> bytes:
     """
     Export reconciled data with custom column selection and mapping.
@@ -161,7 +182,9 @@ async def export_generic(
     Returns:
         Excel file as bytes
     """
-    data = await _get_reconciliation_data(db, company_id, date_from, date_to, only_reconciled)
+    data = await _get_reconciliation_data(
+        db, company_id, date_from, date_to, only_reconciled, empresa_esperada=empresa_esperada
+    )
     
     if not data:
         df = pd.DataFrame(columns=columns or EXCEL_STANDARD_COLUMNS)
@@ -221,8 +244,11 @@ async def _get_reconciliation_data(
     date_from: date | None,
     date_to: date | None,
     only_reconciled: bool,
+    empresa_esperada: UUID | None = None,
 ) -> list[list[Any]]:
     """Get joined reconciliation data from database."""
+    _asegurar_empresa(empresa_esperada, company_id)
+    await _asegurar_empresa_existe(db, company_id)
     query = select(
         TicketModel.expense_date,
         TicketModel.provider_name,
@@ -243,6 +269,8 @@ async def _get_reconciliation_data(
         BankTransactionModel, ReconciliationModel.bank_transaction_id == BankTransactionModel.id
     ).where(
         TicketModel.company_id == company_id
+    ).where(
+        BankTransactionModel.company_id == company_id
     )
     
     if date_from:
@@ -308,21 +336,28 @@ async def _get_reconciliation_data(
         if subtotal_celda is None and ieps == 0:
             subtotal_celda = row.total_amount - (row.tax_amount or Decimal(0))
 
+        def _dinero(valor: Decimal | None) -> Decimal | str:
+            if valor is None:
+                return ""
+            if not isinstance(valor, Decimal):
+                valor = Decimal(str(valor))
+            return valor.quantize(Decimal("0.01"))
+
         data.append(
             [
                 row.expense_date.strftime("%d/%m/%Y"),
                 row.provider_name,
                 row.provider_tax_id or "",
                 row.category or "",
-                float(subtotal_celda) if subtotal_celda is not None else "",
-                float(row.tax_amount or Decimal(0)),
-                float(ieps),
-                float(row.total_amount),
+                _dinero(subtotal_celda),
+                _dinero(row.tax_amount or Decimal("0")),
+                _dinero(ieps),
+                _dinero(row.total_amount),
                 row.transaction_date.strftime("%d/%m/%Y"),
                 row.description,
                 row.reference or "",
                 row.match_status,
-                f"{amount_diff:.2f}",
+                _dinero(amount_diff),
                 date_diff,
             ]
         )

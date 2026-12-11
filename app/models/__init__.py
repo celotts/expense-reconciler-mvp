@@ -20,6 +20,8 @@ from app.models.caja_chica import CajaChicaModel, MovimientoCajaModel
 from app.models.usuario_empresa import UsuarioEmpresaModel
 from app.models.token_revocado import MOTIVOS_REVOCACION, TokenRevocado
 from app.models.sesion_activa import SesionActiva
+from app.models.payment_source import PaymentSourceModel
+from app.models.ticket_payment_allocation import TicketPaymentAllocationModel
 
 __all__ = [
     "CompanyModel",
@@ -46,4 +48,6 @@ __all__ = [
     "TokenRevocado",
     "MOTIVOS_REVOCACION",
     "SesionActiva",
+    "PaymentSourceModel",
+    "TicketPaymentAllocationModel",
 ]

@@ -8,7 +8,9 @@ from typing import NamedTuple
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import MatchStatus
+from fastapi import HTTPException
+
+from app.core.enums import MatchStatus, TipoMovimientoBancario
 from app.models.bank_transaction import BankTransactionModel
 from app.models.reconciliation import ReconciliationModel
 from app.models.ticket import TicketModel
@@ -285,7 +287,8 @@ async def _get_unreconciled_bank_transactions(
         query = query.where(BankTransactionModel.transaction_date <= request.date_to)
 
     result = await db.execute(query)
-    return list(result.scalars().all())
+    movimientos = list(result.scalars().all())
+    return [tx for tx in movimientos if _movimiento_elegible_para_conciliacion(tx)]
 
 
 def _criterio_de(

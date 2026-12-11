@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.subida import leer_csv_bancario
 from app.core.database import get_db
-from app.core.deps import EmpresaVisible
+from app.core.deps import EmpresaVisible, UsuarioActual
+from app.core.permisos import a_rol_de_empresa
+from app.models.usuario_empresa import UsuarioEmpresaModel
 from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.models.bank_transaction import BankTransactionModel
 from app.models.company import CompanyModel
@@ -15,6 +17,7 @@ from app.schemas.bank_transaction import (
     BankTransactionResponse,
     BankTransactionUpdate,
 )
+from app.services.auditoria import registrar_auditoria
 from app.services.parser_service import BankTransactionRow, parse_bank_csv
 
 router = APIRouter(tags=["Bank Transactions"])
@@ -38,12 +41,31 @@ async def _movimiento_en_empresa(
     return movimiento
 
 
+def _rol_str(valor):
+    return valor.value if hasattr(valor, 'value') else str(valor)
+
+
+async def _rol_de_empresa(db: AsyncSession, usuario_id, company_id) -> str | None:
+    if company_id is None:
+        return None
+    rol = await db.scalar(select(UsuarioEmpresaModel.rol).where(UsuarioEmpresaModel.user_id == usuario_id, UsuarioEmpresaModel.company_id == company_id))
+    validado = a_rol_de_empresa(rol)
+    return validado.value if validado else None
+
+
 @router.post("/", response_model=BankTransactionResponse, status_code=status.HTTP_201_CREATED)
 async def create_bank_transaction(
     transaction_in: BankTransactionCreate,
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db)
 ) -> BankTransactionModel:
     """Create a new bank transaction manually."""
+    if empresa is not None and transaction_in.company_id != empresa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="La empresa del movimiento no coincide con la empresa activa",
+        )
     company_result = await db.execute(
         select(CompanyModel).where(CompanyModel.id == transaction_in.company_id)
     )
@@ -55,6 +77,23 @@ async def create_bank_transaction(
     
     transaction = BankTransactionModel(**transaction_in.model_dump())
     db.add(transaction)
+    await db.flush()
+    await registrar_auditoria(
+        accion="crear_movimiento_bancario",
+        modulo="bank_transactions",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa),
+        registro_afectado=str(transaction.id),
+        detalles={
+            "descripcion": f"Creó movimiento bancario {transaction.description}",
+            "company_id": str(transaction.company_id),
+            "transaction_id": str(transaction.id),
+            "amount": str(transaction.amount),
+            "transaction_date": str(transaction.transaction_date),
+            "reference": transaction.reference,
+        },
+        db=db,
+    )
     await db.commit()
     await db.refresh(transaction)
     return transaction
@@ -78,6 +117,8 @@ async def create_bank_transaction(
 # los clientes que SI mandan valores.
 @router.post("/import-csv", response_model=list[BankTransactionRow])
 async def import_bank_csv_preview(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     file: UploadFile = File(...),
     date_column: str = Form(""),
     amount_column: str = Form(""),
@@ -87,6 +128,7 @@ async def import_bank_csv_preview(
     decimal_separator: str = Form(","),
     thousands_separator: str = Form("."),
     encoding: str = Form("utf-8"),
+    db: AsyncSession = Depends(get_db),
 ) -> list[BankTransactionRow]:
     """Preview CSV import without saving to database.
 
@@ -106,6 +148,19 @@ async def import_bank_csv_preview(
             thousands_separator=thousands_separator,
             encoding=encoding
         )
+        await registrar_auditoria(
+            accion="preview_importacion_csv_bancario",
+            modulo="bank_transactions",
+            usuario_id=str(usuario.id),
+            rol=await _rol_de_empresa(db, usuario.id, empresa),
+            detalles={
+                "descripcion": f"Previsualizó importación CSV bancaria ({len(transactions)} filas)",
+                "company_id": str(empresa),
+                "archivo": file.filename,
+                "filas_detectadas": len(transactions),
+            },
+            db=db,
+        )
         return transactions
     except ValueError as e:
         # Solo los ValueError propios del parser llegan aqui. Cualquier otra
@@ -122,6 +177,8 @@ async def import_bank_csv_preview(
     status_code=status.HTTP_201_CREATED,
 )
 async def import_bank_csv_and_create(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     file: UploadFile = File(...),
     company_id: UUID = Form(...),
     # Defaults vacios, por la misma razon que en el preview: vacio = "detectalo".
@@ -137,6 +194,11 @@ async def import_bank_csv_and_create(
     db: AsyncSession = Depends(get_db),
 ) -> list[BankTransactionModel]:
     """Parse CSV and create bank transactions in database."""
+    if empresa is not None and company_id != empresa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="La empresa del movimiento no coincide con la empresa activa",
+        )
     company_result = await db.execute(
         select(CompanyModel).where(CompanyModel.id == company_id)
     )
@@ -178,7 +240,21 @@ async def import_bank_csv_and_create(
         )
         db.add(transaction)
         transactions.append(transaction)
-    
+    await db.flush()
+    await registrar_auditoria(
+        accion="importar_movimientos_bancarios_csv",
+        modulo="bank_transactions",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa),
+        detalles={
+            "descripcion": f"Importó {len(transactions)} movimientos bancarios desde CSV",
+            "company_id": str(company_id),
+            "archivo": file.filename,
+            "filas_importadas": len(transactions),
+            "ids_creados": [str(tx.id) for tx in transactions],
+        },
+        db=db,
+    )
     await db.commit()
     for tx in transactions:
         await db.refresh(tx)
@@ -247,6 +323,7 @@ async def get_bank_transaction(
 @router.patch("/{transaction_id}", response_model=BankTransactionResponse)
 async def update_bank_transaction(
     empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     transaction_id: UUID,
     transaction_in: BankTransactionUpdate,
     db: AsyncSession = Depends(get_db),
@@ -254,10 +331,27 @@ async def update_bank_transaction(
     """Update a bank transaction."""
     transaction = await _movimiento_en_empresa(db, transaction_id, empresa)
 
-    update_data = transaction_in.model_dump(exclude_unset=True)
-    for field, value in update_data.items():
+    cambios = transaction_in.model_dump(exclude_unset=True)
+    antes = {campo: getattr(transaction, campo) for campo in cambios}
+    for field, value in cambios.items():
         setattr(transaction, field, value)
-    
+    if cambios:
+        await registrar_auditoria(
+            accion="actualizar_movimiento_bancario",
+            modulo="bank_transactions",
+            usuario_id=str(usuario.id),
+            rol=await _rol_de_empresa(db, usuario.id, empresa),
+            registro_afectado=str(transaction.id),
+            detalles={
+                "descripcion": f"Actualizó movimiento bancario {transaction.description}",
+                "company_id": str(transaction.company_id),
+                "transaction_id": str(transaction.id),
+                "campos_modificados": list(cambios.keys()),
+                "antes": {k: str(v) for k, v in antes.items()},
+                "despues": {k: str(v) for k, v in cambios.items()},
+            },
+            db=db,
+        )
     await db.commit()
     await db.refresh(transaction)
     return transaction
@@ -266,11 +360,28 @@ async def update_bank_transaction(
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_bank_transaction(
     empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     transaction_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete a bank transaction."""
     transaction = await _movimiento_en_empresa(db, transaction_id, empresa)
-
+    await registrar_auditoria(
+        accion="eliminar_movimiento_bancario",
+        modulo="bank_transactions",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa),
+        registro_afectado=str(transaction.id),
+        detalles={
+            "descripcion": f"Eliminó movimiento bancario {transaction.description}",
+            "company_id": str(transaction.company_id),
+            "transaction_id": str(transaction.id),
+            "amount": str(transaction.amount),
+            "transaction_date": str(transaction.transaction_date),
+            "reference": transaction.reference,
+            "is_reconciled": transaction.is_reconciled,
+        },
+        db=db,
+    )
     await db.delete(transaction)
     await db.commit()

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchApi } from '../services/api';
-import { Card, Loading, Modal } from '../components/ui';
+import { Card, Loading, Modal, Paginacion, POR_PAGINA } from '../components/ui';
+import { useEmpresa } from '../contextos/EmpresaContexto';
 
 interface EventoAuditoria {
   id: number;
@@ -102,11 +103,12 @@ interface AuditoriaRespuesta {
 }
 
 export function Auditoria() {
+  const { empresaActiva } = useEmpresa();
   const [items, setItems] = useState<EventoAuditoria[]>([]);
   const [total, setTotal] = useState(0);
   const [cargando, setCargando] = useState(true);
   const [pagina, setPagina] = useState(0);
-  const porPagina = 15;
+  const porPagina = POR_PAGINA;
 
   const [filtroAccion, setFiltroAccion] = useState('');
   const [filtroModulo, setFiltroModulo] = useState('');
@@ -128,7 +130,7 @@ export function Auditoria() {
     }
   }, [filtroAccion, filtroModulo, pagina]);
 
-  useEffect(() => { setPagina(0); }, [filtroAccion, filtroModulo]);
+  useEffect(() => { setPagina(0); }, [filtroAccion, filtroModulo, empresaActiva?.company_id]);
   useEffect(() => { cargar(); }, [cargar]);
 
   function mostrarDetalles(e: EventoAuditoria) {
@@ -184,27 +186,7 @@ export function Auditoria() {
               </tbody>
             </table>
           </div>
-          <div className="flex items-center justify-between px-4 py-2 text-sm">
-            <span className="text-xs text-gray-500">
-              {(total > 0) ? `${pagina * porPagina + 1}-${Math.min(total, (pagina + 1) * porPagina)} de ${total}` : '0 eventos'}
-            </span>
-            <div className="flex gap-2">
-              <button
-                disabled={pagina === 0 || cargando}
-                onClick={() => setPagina(p => Math.max(0, p - 1))}
-                className="px-3 py-1 text-xs border rounded disabled:opacity-40"
-              >
-                Anterior
-              </button>
-              <button
-                disabled={(pagina + 1) * porPagina >= total || cargando}
-                onClick={() => setPagina(p => p + 1)}
-                className="px-3 py-1 text-xs border rounded disabled:opacity-40"
-              >
-                Siguiente
-              </button>
-            </div>
-          </div>
+          <Paginacion pagina={pagina} total={total} porPagina={porPagina} onCambiar={setPagina} etiqueta="eventos" />
         </Card>
       )}
 

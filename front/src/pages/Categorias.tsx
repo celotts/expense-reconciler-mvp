@@ -14,7 +14,7 @@ import {
   Button, Card, Input, Modal, Paginacion, POR_PAGINA, Table, Badge, EmptyState, Loading,
   alternarOrden, type OrdenTabla,
 } from '../components/ui';
-import { usePermisos } from '../contextos/EmpresaContexto';
+import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import { BotonAccion } from '../components/BotonAccion';
 import {
   tiposGastoApi, type TipoGasto, type TipoGastoCreate,
@@ -36,6 +36,7 @@ export function Categorias({ itemsIniciales = null, totalInicial = 0 }: {
   totalInicial?: number;
 } = {}) {
   const { puede } = usePermisos();
+  const { empresaActiva } = useEmpresa();
   const [items, setItems] = useState<TipoGasto[]>(itemsIniciales ?? []);
   const [total, setTotal] = useState(totalInicial);
   const [pagina, setPagina] = useState(0);
@@ -72,6 +73,10 @@ export function Categorias({ itemsIniciales = null, totalInicial = 0 }: {
   // Cambiar el filtro de bajas devuelve la tabla a la primera pagina en el mismo
   // render en que se pide: pedir la pagina 3 del filtro nuevo mostraria datos de
   // una consulta que la persona ya no esta viendo.
+  useEffect(() => {
+    setPagina(0);
+  }, [empresaActiva?.company_id]);
+
   const alternarInactivas = (activo: boolean) => {
     setIncluirInactivas(activo);
     setPagina(0);
@@ -112,6 +117,9 @@ export function Categorias({ itemsIniciales = null, totalInicial = 0 }: {
   };
 
   const darDeBaja = async (tipo: TipoGasto) => {
+    if (!window.confirm(`¿Dar de baja la cuenta "${tipo.clave} - ${tipo.nombre}"? Ya no se podrá seleccionar en tickets nuevos.`)) {
+      return;
+    }
     try {
       await tiposGastoApi.update(tipo.id, { activo: false });
       await cargar();

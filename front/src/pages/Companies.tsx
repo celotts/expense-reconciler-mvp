@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { companiesApi, type Company, type CompanyCreate } from '../services/api';
 import { 
-  Button, Input, Modal, Table, Card, Loading, EmptyState 
+  Button, Input, Modal, Table, Card, Loading, EmptyState, Paginacion, POR_PAGINA,
 } from '../components/ui';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
 import { BotonAccion } from '../components/BotonAccion';
@@ -17,9 +17,10 @@ const ETIQUETA_ESTADO: Record<Company['estado'], string> = {
 
 export function Companies() {
   const { puede } = usePermisos();
-  const { recargar } = useEmpresa();
+  const { recargar, empresaActiva } = useEmpresa();
   const [incluirInactivas, setIncluirInactivas] = useState(false);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [pagina, setPagina] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -42,6 +43,10 @@ export function Companies() {
   };
 
   useEffect(() => { void loadCompanies(); }, [incluirInactivas]);
+
+  useEffect(() => {
+    setPagina(0);
+  }, [incluirInactivas, empresaActiva?.company_id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,11 +239,14 @@ export function Companies() {
             icon={<svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>}
           />
         ) : (
-          <Table
-            columns={columns}
-            data={companies}
-            keyField="id"
-          />
+          <>
+            <Table
+              columns={columns}
+              data={companies.slice(pagina * POR_PAGINA, (pagina + 1) * POR_PAGINA)}
+              keyField="id"
+            />
+            <Paginacion pagina={pagina} total={companies.length} onCambiar={setPagina} etiqueta="empresas" />
+          </>
         )}
       </Card>
 

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.deps import EmpresaActiva, empresa_activa
+from app.core.deps import EmpresaActiva, RolEnEmpresa, UsuarioActual, empresa_activa
 from app.models.banco import BancoModel, CuentaBancariaModel
 from app.schemas.bancos import (
     BancoCreate,
@@ -57,10 +57,14 @@ async def listar_bancos(
 async def crear_banco(
     datos: BancoCreate,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> BancoModel:
     try:
-        return await bancos_service.crear_banco(db, datos)
+        return await bancos_service.crear_banco(
+            db, datos, actor_id=usuario.id, actor_rol=rol.value
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -83,10 +87,14 @@ async def listar_cuentas(
 async def crear_cuenta(
     datos: CuentaCreate,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> CuentaResponse:
     try:
-        cuenta = await bancos_service.crear_cuenta(db, empresa, datos)
+        cuenta = await bancos_service.crear_cuenta(
+            db, empresa, datos, actor_id=usuario.id, actor_rol=rol.value
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await db.refresh(cuenta, attribute_names=["banco"])
@@ -98,13 +106,17 @@ async def actualizar_cuenta(
     cuenta_id: UUID,
     datos: CuentaUpdate,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> CuentaResponse:
     cuenta = await bancos_service.cuenta_en_empresa(db, cuenta_id, empresa)
     if cuenta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="La cuenta no existe")
     try:
-        cuenta = await bancos_service.actualizar_cuenta(db, cuenta, datos)
+        cuenta = await bancos_service.actualizar_cuenta(
+            db, cuenta, datos, actor_id=usuario.id, actor_rol=rol.value
+        )
     except ValueError as exc:
         # Numero repetido o sin cuatro digitos: el mensaje dice cual de los dos.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -116,13 +128,16 @@ async def actualizar_cuenta(
 async def desactivar_cuenta(
     cuenta_id: UUID,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> CuentaResponse:
     cuenta = await bancos_service.cuenta_en_empresa(db, cuenta_id, empresa)
     if cuenta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="La cuenta no existe")
-    cuenta.activa = False
-    await db.commit()
+    cuenta = await bancos_service.cambiar_estado_cuenta(
+        db, cuenta, activa=False, actor_id=usuario.id, actor_rol=rol.value
+    )
     await db.refresh(cuenta, attribute_names=["banco"])
     return _cuenta_response(cuenta)
 
@@ -132,13 +147,17 @@ async def actualizar_banco(
     banco_id: UUID,
     datos: BancoUpdate,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> BancoModel:
     banco = await bancos_service.banco_por_id(db, banco_id)
     if banco is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El banco no existe")
     try:
-        return await bancos_service.actualizar_banco(db, banco, datos)
+        return await bancos_service.actualizar_banco(
+            db, banco, datos, actor_id=usuario.id, actor_rol=rol.value
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -147,12 +166,13 @@ async def actualizar_banco(
 async def desactivar_banco(
     banco_id: UUID,
     empresa: EmpresaActiva,
+    usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> BancoModel:
     banco = await bancos_service.banco_por_id(db, banco_id)
     if banco is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El banco no existe")
-    banco.activo = False
-    await db.commit()
-    await db.refresh(banco)
-    return banco
+    return await bancos_service.cambiar_estado_banco(
+        db, banco, activo=False, actor_id=usuario.id, actor_rol=rol.value
+    )

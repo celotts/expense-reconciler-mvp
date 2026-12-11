@@ -48,6 +48,32 @@ class BankTransactionModel(Base):
     # podria decir "pdf_texto" sin que hubiera documento que la sostenga.
     documento_sha256 = Column(String(64), nullable=True)
 
+    # --- Clasificacion para conciliacion y prevencion de doble conteo (0033) ---
+    # `pendiente_clasificar` mantiene compatibilidad: el motor actual puede seguir
+    # considerando cargos no reconciliados mientras 3B introduce reglas estrictas.
+    movement_kind = Column(String(30), nullable=False, default="pendiente_clasificar")
+    movement_kind_source = Column(String(20), nullable=False, default="manual")
+    movement_kind_confidence = Column(Numeric(4, 3), nullable=True)
+    counterparty_bank_transaction_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("bank_transactions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    related_caja_chica_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("cajas_chicas.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    related_payment_source_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("payment_sources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    exclude_from_reconciliation = Column(Boolean, nullable=False, default=False)
+    classification_notes = Column(Text, nullable=True)
+    classified_by = Column(String(255), nullable=True)
+    classified_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
     cuenta = relationship("CuentaBancariaModel", backref="movimientos")
 
     # `passive_deletes=True`: la FK es `ON DELETE CASCADE` en la base, y sin

@@ -1,7 +1,7 @@
 import { reconciliationsApi, type ReconciliationRunRequest, type ReconciliationRunResponse, type AccountingMapping, type AccountingMappingCreate, type Reconciliation } from '../services/api';
 import { useState, useEffect, useCallback } from 'react';
 import {
-  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState
+  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, Paginacion, POR_PAGINA,
 } from '../components/ui';
 import { AvisoSinEmpresa } from '../contextos/Empresa';
 import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
@@ -45,6 +45,7 @@ export function Reconciliations() {
   // unico sitio donde se podia ver el error antes de que llegara a un humano.
   const [reconciliations, setReconciliations] = useState<Reconciliation[]>([]);
   const [mappings, setMappings] = useState<AccountingMapping[]>([]);
+  const [pagina, setPagina] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // La empresa NO se elige aqui. `X-Company-ID` lo decide el contexto global;
@@ -103,6 +104,10 @@ export function Reconciliations() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    setPagina(0);
+  }, [selectedCompany]);
 
   // ## POR QUE EL RESULTADO SE MUESTRA DENTRO DEL MODAL Y NO DETRAS
   //
@@ -340,9 +345,14 @@ export function Reconciliations() {
                       : <span>{r.date_diff_days}</span>
                   )},
                 ]}
-                data={reconciliations}
+                data={reconciliations.slice(pagina * POR_PAGINA, (pagina + 1) * POR_PAGINA)}
                 keyField="id"
               />
+            )}
+            {!loading && reconciliations.length > 0 && (
+              <div className="mt-4">
+                <Paginacion pagina={pagina} total={reconciliations.length} onCambiar={setPagina} etiqueta="conciliaciones" />
+              </div>
             )}
           </Card>
 
