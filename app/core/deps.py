@@ -701,10 +701,21 @@ def _permiso_de_la_peticion(request: Request) -> Permiso | None:
     # se concilian sus propios gastos, y la evidencia bancaria seria suya.
     if ruta.startswith("/api/v1/bancos") and metodo in {"POST", "PATCH", "PUT", "DELETE"}:
         return Permiso.ADMINISTRAR
+    # Las fuentes de pago y asignaciones afectan liquidacion/origen del dinero.
+    if ruta.startswith("/api/v1/payment-sources") and metodo in {"POST", "PATCH", "PUT", "DELETE"}:
+        return Permiso.ADMINISTRAR
+    if ruta.startswith("/api/v1/payment-allocations") and metodo in {"POST", "PATCH", "PUT", "DELETE"}:
+        # aplicar/revertir es una decision operativa de conciliacion/liquidacion.
+        return Permiso.CONCILIAR
     if "/spot-check" in ruta or ruta.endswith("/review"):
         return Permiso.APROBAR
     if ruta.startswith("/api/v1/reconciliations/run"):
         return Permiso.CONCILIAR
+    # Clasificar movimientos bancarios y vincular transferencias internas es
+    # una decision de conciliacion (afecta elegibilidad/doble conteo).
+    if ruta.startswith("/api/v1/bank-transactions") and metodo in {"POST", "PATCH", "PUT", "DELETE"}:
+        if ruta.endswith("/classification") or ruta.endswith("/link-transfer"):
+            return Permiso.CONCILIAR
     # Cerrar, enviar a revision y reabrir son decisiones de caja, no altas.
     if ruta.endswith(("/cerrar", "/en-revision", "/reabrir")):
         return Permiso.CERRAR

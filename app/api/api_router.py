@@ -13,6 +13,8 @@ from app.api.copiloto import router as copiloto_router
 from app.api.dashboard import router as dashboard_router
 from app.api.inventario import router as inventario_router
 from app.api.ia_asistida import router as ia_asistida_router
+from app.api.payment_allocations import router as payment_allocations_router
+from app.api.payment_sources import router as payment_sources_router
 from app.api.reconciliations import router as reconciliations_router
 from app.api.reports import router as reports_router
 from app.api.scans import router as scan_router
@@ -205,6 +207,19 @@ api_router.include_router(
     prefix="/caja-chica",
     tags=["Caja chica"],
     dependencies=[*PROTEGIDOS, Depends(empresa_activa)],
+)
+
+api_router.include_router(
+    payment_sources_router,
+    prefix="/payment-sources",
+    tags=["Payment Sources"],
+    dependencies=PROTEGIDOS,
+)
+api_router.include_router(
+    payment_allocations_router,
+    prefix="/payment-allocations",
+    tags=["Payment Allocations"],
+    dependencies=PROTEGIDOS,
 )
 api_router.include_router(
     duplicados_router,

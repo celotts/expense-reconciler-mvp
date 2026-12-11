@@ -176,3 +176,101 @@ valor1,valor2
         
         get_resp = await async_client.get(f"/api/v1/bank-transactions/{tx_id}")
         assert get_resp.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_clasificar_movimiento_bancario_manual(self, async_client: AsyncClient, test_company):
+        create_resp = await async_client.post(
+            "/api/v1/bank-transactions/",
+            json={
+                "company_id": str(test_company.id),
+                "transaction_date": "2025-01-15",
+                "amount": "-15.00",
+                "description": "COMISION SERVICIO",
+                "reference": "C1"
+            }
+        )
+        tx_id = create_resp.json()["id"]
+
+        resp = await async_client.patch(
+            f"/api/v1/bank-transactions/{tx_id}/classification",
+            json={
+                "movement_kind": "comision_bancaria",
+                "exclude_from_reconciliation": True,
+                "classification_notes": "Comisión mensual"
+            }
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["movement_kind"] == "comision_bancaria"
+        assert data["movement_kind_source"] == "manual"
+        assert data["exclude_from_reconciliation"] is True
+        assert data["classification_notes"] == "Comisión mensual"
+        assert data["classified_by"] is not None
+
+    @pytest.mark.asyncio
+    async def test_vincular_transferencia_interna_excluye_ambos(self, async_client: AsyncClient, test_company):
+        salida = await async_client.post(
+            "/api/v1/bank-transactions/",
+            json={
+                "company_id": str(test_company.id),
+                "transaction_date": "2025-01-15",
+                "amount": "-1000.00",
+                "description": "TRASPASO ENTRE CUENTAS",
+                "reference": "TR1"
+            }
+        )
+        entrada = await async_client.post(
+            "/api/v1/bank-transactions/",
+            json={
+                "company_id": str(test_company.id),
+                "transaction_date": "2025-01-16",
+                "amount": "1000.00",
+                "description": "TRASPASO ENTRE CUENTAS",
+                "reference": "TR1"
+            }
+        )
+        out_id = salida.json()["id"]
+        in_id = entrada.json()["id"]
+
+        resp = await async_client.post(
+            f"/api/v1/bank-transactions/{out_id}/link-transfer",
+            json={"counterparty_transaction_id": in_id, "notes": "Misma empresa"}
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["movement_kind"] == "transferencia_interna"
+        assert data["exclude_from_reconciliation"] is True
+        assert data["counterparty_bank_transaction_id"] == in_id
+
+        get_in = await async_client.get(f"/api/v1/bank-transactions/{in_id}")
+        assert get_in.status_code == 200
+        data_in = get_in.json()
+        assert data_in["movement_kind"] == "transferencia_interna"
+        assert data_in["exclude_from_reconciliation"] is True
+        assert data_in["counterparty_bank_transaction_id"] == out_id
+
+    @pytest.mark.asyncio
+    async def test_link_transfer_rechaza_montos_no_opuestos(self, async_client: AsyncClient, test_company):
+        a = await async_client.post(
+            "/api/v1/bank-transactions/",
+            json={
+                "company_id": str(test_company.id),
+                "transaction_date": "2025-01-15",
+                "amount": "-100.00",
+                "description": "TRASPASO",
+            }
+        )
+        b = await async_client.post(
+            "/api/v1/bank-transactions/",
+            json={
+                "company_id": str(test_company.id),
+                "transaction_date": "2025-01-15",
+                "amount": "99.00",
+                "description": "TRASPASO",
+            }
+        )
+        resp = await async_client.post(
+            f"/api/v1/bank-transactions/{a.json()['id']}/link-transfer",
+            json={"counterparty_transaction_id": b.json()["id"]}
+        )
+        assert resp.status_code == 409

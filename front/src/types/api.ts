@@ -526,6 +526,22 @@ export interface TicketUpdate {
   items?: LineaTicketUpdate[];
 }
 
+export type TipoMovimientoBancario =
+  | 'cargo_operativo'
+  | 'comision_bancaria'
+  | 'pago_tarjeta'
+  | 'traspaso_entre_cuentas'
+  | 'transferencia_interna'
+  | 'deposito_cliente'
+  | 'devolucion'
+  | 'ajuste_bancario'
+  | 'interes_bancario'
+  | 'impuesto_bancario'
+  | 'fondeo_caja_chica'
+  | 'retiro_caja_chica'
+  | 'no_identificado'
+  | 'pendiente_clasificar';
+
 export interface BankTransaction {
   id: string;
   company_id: string;
@@ -535,6 +551,119 @@ export interface BankTransaction {
   reference: string | null;
   is_reconciled: boolean;
   created_at: string;
+  movement_kind?: TipoMovimientoBancario | string;
+  movement_kind_source?: string;
+  movement_kind_confidence?: string | null;
+  counterparty_bank_transaction_id?: string | null;
+  related_caja_chica_id?: string | null;
+  related_payment_source_id?: string | null;
+  exclude_from_reconciliation?: boolean;
+  classification_notes?: string | null;
+  classified_by?: string | null;
+  classified_at?: string | null;
+  cuenta_id?: string | null;
+  cuenta_masked?: string | null;
+  cuenta_ultimos4?: string | null;
+}
+
+export interface BankTransactionClassificationUpdate {
+  movement_kind: TipoMovimientoBancario;
+  exclude_from_reconciliation?: boolean | null;
+  related_caja_chica_id?: string | null;
+  related_payment_source_id?: string | null;
+  classification_notes?: string | null;
+}
+
+export interface BankTransferLinkRequest {
+  counterparty_transaction_id: string;
+  notes?: string | null;
+}
+
+export type TipoFuentePago = 'efectivo' | 'cuenta_bancaria' | 'tarjeta' | 'caja_chica' | 'otro';
+export interface PaymentSource {
+  id: string;
+  company_id: string;
+  tipo: TipoFuentePago;
+  nombre: string;
+  moneda: string;
+  activo: boolean;
+  bank_account_id: string | null;
+  caja_chica_id: string | null;
+  referencia_masked: string | null;
+  cuenta_bancaria_masked?: string | null;
+  cuenta_bancaria_ultimos4?: string | null;
+  caja_chica_nombre?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentSourceCreate {
+  tipo: TipoFuentePago;
+  nombre: string;
+  moneda?: string;
+  bank_account_id?: string | null;
+  caja_chica_id?: string | null;
+  referencia_masked?: string | null;
+}
+
+export interface PaymentSourceUpdate {
+  nombre?: string;
+  moneda?: string;
+  referencia_masked?: string | null;
+  activa?: boolean | null;
+}
+
+export type EstadoPagoTicket = 'pendiente_pago' | 'parcialmente_pagado' | 'pagado' | 'sobrepagado';
+export type EstadoAsignacionPago = 'aplicado' | 'revertido';
+
+export interface PaymentAllocation {
+  id: string;
+  company_id: string;
+  ticket_id: string;
+  payment_source_id: string;
+  payment_source_nombre?: string | null;
+  payment_source_tipo?: string | null;
+  bank_transaction_id?: string | null;
+  bank_transaction_amount?: string | null;
+  bank_transaction_date?: string | null;
+  bank_transaction_referencia?: string | null;
+  bank_transaction_cuenta_masked?: string | null;
+  bank_transaction_cuenta_ultimos4?: string | null;
+  movimiento_caja_id?: string | null;
+  movimiento_caja_tipo?: string | null;
+  allocated_amount: string;
+  currency: string;
+  allocation_date: string;
+  status: EstadoAsignacionPago;
+  notes?: string | null;
+  created_by?: string | null;
+  created_at?: string | null;
+  reverted_by?: string | null;
+  reverted_at?: string | null;
+  idempotency_key?: string | null;
+  source_hash?: string | null;
+}
+
+export interface PaymentAllocationApplyRequest {
+  ticket_id: string;
+  payment_source_id: string;
+  bank_transaction_id?: string | null;
+  movimiento_caja_id?: string | null;
+  allocated_amount: string;
+  currency?: string;
+  allocation_date: string;
+  notes?: string | null;
+  idempotency_key?: string | null;
+}
+
+export interface PaymentAllocationResult {
+  allocation_id: string;
+  ticket_id: string;
+  ticket_paid_amount: string;
+  ticket_payment_status: EstadoPagoTicket;
+  applied_amount: string;
+  idempotent: boolean;
 }
 
 export interface BankTransactionCreate {

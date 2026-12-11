@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.subida import leer_csv_bancario
@@ -13,22 +14,59 @@ from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.models.bank_transaction import BankTransactionModel
 from app.models.company import CompanyModel
 from app.schemas.bank_transaction import (
+    BankTransactionClassificationUpdate,
     BankTransactionCreate,
     BankTransactionResponse,
     BankTransactionUpdate,
+    BankTransferLinkRequest,
 )
+from app.core.enums import OrigenClasificacionMovimiento, TipoMovimientoBancario
+from app.core.time import utcnow
+from app.models.caja_chica import CajaChicaModel
+from app.models.payment_source import PaymentSourceModel
 from app.services.auditoria import registrar_auditoria
+from app.services.bancos_service import enmascarar
+from app.services.bank_movement_classifier import clasificar_movimiento_bancario
 from app.services.parser_service import BankTransactionRow, parse_bank_csv
 
 router = APIRouter(tags=["Bank Transactions"])
+
+
+def _tx_response(tx: BankTransactionModel) -> BankTransactionResponse:
+    cuenta = getattr(tx, "cuenta", None)
+    return BankTransactionResponse(
+        id=tx.id,
+        company_id=tx.company_id,
+        transaction_date=tx.transaction_date,
+        amount=tx.amount,
+        description=tx.description,
+        reference=tx.reference,
+        is_reconciled=bool(tx.is_reconciled),
+        created_at=tx.created_at,
+        movement_kind=getattr(tx, "movement_kind", "pendiente_clasificar"),
+        movement_kind_source=getattr(tx, "movement_kind_source", "manual"),
+        movement_kind_confidence=getattr(tx, "movement_kind_confidence", None),
+        counterparty_bank_transaction_id=getattr(tx, "counterparty_bank_transaction_id", None),
+        related_caja_chica_id=getattr(tx, "related_caja_chica_id", None),
+        related_payment_source_id=getattr(tx, "related_payment_source_id", None),
+        exclude_from_reconciliation=bool(getattr(tx, "exclude_from_reconciliation", False)),
+        classification_notes=getattr(tx, "classification_notes", None),
+        classified_by=getattr(tx, "classified_by", None),
+        classified_at=getattr(tx, "classified_at", None),
+        cuenta_id=getattr(tx, "cuenta_id", None),
+        cuenta_masked=enmascarar(cuenta.numero_cuenta) if cuenta else None,
+        cuenta_ultimos4=cuenta.ultimos4 if cuenta else None,
+    )
 
 
 async def _movimiento_en_empresa(
     db: AsyncSession, transaction_id: UUID, empresa: UUID | None
 ) -> BankTransactionModel:
     """Un movimiento bancario por id, solo si es de la empresa activa."""
-    consulta = select(BankTransactionModel).where(
-        BankTransactionModel.id == transaction_id
+    consulta = (
+        select(BankTransactionModel)
+        .options(selectinload(BankTransactionModel.cuenta))
+        .where(BankTransactionModel.id == transaction_id)
     )
     if empresa is not None:
         consulta = consulta.where(BankTransactionModel.company_id == empresa)
@@ -59,7 +97,7 @@ async def create_bank_transaction(
     empresa: EmpresaVisible,
     usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db)
-) -> BankTransactionModel:
+) -> BankTransactionResponse:
     """Create a new bank transaction manually."""
     if empresa is not None and transaction_in.company_id != empresa:
         raise HTTPException(
@@ -96,7 +134,7 @@ async def create_bank_transaction(
     )
     await db.commit()
     await db.refresh(transaction)
-    return transaction
+    return _tx_response(transaction)
 
 
 # Los parametros de forma vienen vacios por omision, y vacio significa "detectalo".
@@ -192,7 +230,7 @@ async def import_bank_csv_and_create(
     thousands_separator: str = Form("."),
     encoding: str = Form("utf-8"),
     db: AsyncSession = Depends(get_db),
-) -> list[BankTransactionModel]:
+) -> list[BankTransactionResponse]:
     """Parse CSV and create bank transactions in database."""
     if empresa is not None and company_id != empresa:
         raise HTTPException(
@@ -259,7 +297,7 @@ async def import_bank_csv_and_create(
     for tx in transactions:
         await db.refresh(tx)
     
-    return transactions
+    return [_tx_response(tx) for tx in transactions]
 
 
 @router.get("/", response_model=list[BankTransactionResponse])
@@ -272,14 +310,14 @@ async def list_bank_transactions(
     ordenar_por: str | None = Query(None, description="Columna permitida para ORDER BY"),
     direccion: str = Query("asc", pattern="^(asc|desc)$"),
     db: AsyncSession = Depends(get_db),
-) -> list[BankTransactionModel]:
+) -> list[BankTransactionResponse]:
     """List bank transactions with optional company filter.
 
     Con membresia, la empresa del token gana: un `?company_id` suelto no puede
     ampliar la lista a otra empresa. Sin membresias se respeta el filtro antiguo.
     """
     company_id = empresa or company_id
-    query = select(BankTransactionModel)
+    query = select(BankTransactionModel).options(selectinload(BankTransactionModel.cuenta))
     if company_id:
         query = query.where(BankTransactionModel.company_id == company_id)
     # El total sale de la misma consulta filtrada, antes de paginar: empresa y
@@ -307,7 +345,7 @@ async def list_bank_transactions(
         expresion if expresion is not None else BankTransactionModel.transaction_date.desc()
     ).offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(result.scalars().all())
+    return [_tx_response(tx) for tx in result.scalars().all()]
 
 
 @router.get("/{transaction_id}", response_model=BankTransactionResponse)
@@ -315,9 +353,10 @@ async def get_bank_transaction(
     empresa: EmpresaVisible,
     transaction_id: UUID,
     db: AsyncSession = Depends(get_db),
-) -> BankTransactionModel:
+) -> BankTransactionResponse:
     """Get a bank transaction by ID."""
-    return await _movimiento_en_empresa(db, transaction_id, empresa)
+    tx = await _movimiento_en_empresa(db, transaction_id, empresa)
+    return _tx_response(tx)
 
 
 @router.patch("/{transaction_id}", response_model=BankTransactionResponse)
@@ -327,7 +366,7 @@ async def update_bank_transaction(
     transaction_id: UUID,
     transaction_in: BankTransactionUpdate,
     db: AsyncSession = Depends(get_db),
-) -> BankTransactionModel:
+) -> BankTransactionResponse:
     """Update a bank transaction."""
     transaction = await _movimiento_en_empresa(db, transaction_id, empresa)
 
@@ -354,7 +393,7 @@ async def update_bank_transaction(
         )
     await db.commit()
     await db.refresh(transaction)
-    return transaction
+    return _tx_response(transaction)
 
 
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -385,3 +424,207 @@ async def delete_bank_transaction(
     )
     await db.delete(transaction)
     await db.commit()
+
+def _aplicar_clasificacion(
+    tx: BankTransactionModel,
+    *,
+    movement_kind: TipoMovimientoBancario,
+    source: OrigenClasificacionMovimiento,
+    confidence: float | None,
+    notes: str | None,
+    usuario: str,
+    exclude: bool,
+    counterparty_id: UUID | None = None,
+    related_caja_chica_id: UUID | None = None,
+    related_payment_source_id: UUID | None = None,
+) -> None:
+    tx.movement_kind = movement_kind.value
+    tx.movement_kind_source = source.value
+    tx.movement_kind_confidence = confidence
+    tx.exclude_from_reconciliation = bool(exclude)
+    tx.counterparty_bank_transaction_id = counterparty_id
+    tx.related_caja_chica_id = related_caja_chica_id
+    tx.related_payment_source_id = related_payment_source_id
+    tx.classification_notes = notes.strip() if isinstance(notes, str) and notes.strip() else None
+    tx.classified_by = usuario
+    tx.classified_at = utcnow()
+
+
+async def _validar_relaciones_clasificacion(
+    db: AsyncSession,
+    *,
+    company_id: UUID,
+    related_caja_chica_id: UUID | None,
+    related_payment_source_id: UUID | None,
+) -> None:
+    if related_caja_chica_id is not None:
+        caja = (
+            await db.execute(
+                select(CajaChicaModel.id).where(
+                    CajaChicaModel.id == related_caja_chica_id,
+                    CajaChicaModel.company_id == company_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if caja is None:
+            raise HTTPException(status_code=404, detail="La caja chica relacionada no existe en la empresa")
+    if related_payment_source_id is not None:
+        fuente = (
+            await db.execute(
+                select(PaymentSourceModel.id).where(
+                    PaymentSourceModel.id == related_payment_source_id,
+                    PaymentSourceModel.company_id == company_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if fuente is None:
+            raise HTTPException(status_code=404, detail="La fuente de pago relacionada no existe en la empresa")
+
+
+@router.patch("/{transaction_id}/classification", response_model=BankTransactionResponse)
+async def clasificar_movimiento_bancario_endpoint(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
+    transaction_id: UUID,
+    datos: BankTransactionClassificationUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> BankTransactionResponse:
+    tx = await _movimiento_en_empresa(db, transaction_id, empresa)
+    await _validar_relaciones_clasificacion(
+        db,
+        company_id=tx.company_id,
+        related_caja_chica_id=datos.related_caja_chica_id,
+        related_payment_source_id=datos.related_payment_source_id,
+    )
+    antes = {
+        "movement_kind": tx.movement_kind,
+        "movement_kind_source": tx.movement_kind_source,
+        "movement_kind_confidence": str(tx.movement_kind_confidence) if tx.movement_kind_confidence is not None else None,
+        "exclude_from_reconciliation": bool(tx.exclude_from_reconciliation),
+        "counterparty_bank_transaction_id": str(tx.counterparty_bank_transaction_id) if tx.counterparty_bank_transaction_id else None,
+        "related_caja_chica_id": str(tx.related_caja_chica_id) if tx.related_caja_chica_id else None,
+        "related_payment_source_id": str(tx.related_payment_source_id) if tx.related_payment_source_id else None,
+        "classification_notes": tx.classification_notes,
+    }
+    # Si el usuario clasifica como transferencia interna sin contraparte, mantenemos no excluido por seguridad
+    # salvo que ya tenga contraparte o se indique explícitamente.
+    exclude = datos.exclude_from_reconciliation
+    if exclude is None:
+        if datos.movement_kind in {
+            TipoMovimientoBancario.TRANSFERENCIA_INTERNA,
+            TipoMovimientoBancario.FONDEO_CAJA_CHICA,
+            TipoMovimientoBancario.RETIRO_CAJA_CHICA,
+            TipoMovimientoBancario.COMISION_BANCARIA,
+            TipoMovimientoBancario.PAGO_TARJETA,
+            TipoMovimientoBancario.AJUSTE_BANCARIO,
+            TipoMovimientoBancario.INTERES_BANCARIO,
+            TipoMovimientoBancario.IMPUESTO_BANCARIO,
+        }:
+            exclude = datos.movement_kind != TipoMovimientoBancario.TRANSFERENCIA_INTERNA or tx.counterparty_bank_transaction_id is not None
+        else:
+            exclude = False
+    _aplicar_clasificacion(
+        tx,
+        movement_kind=datos.movement_kind,
+        source=OrigenClasificacionMovimiento.MANUAL,
+        confidence=1.0,
+        notes=datos.classification_notes,
+        usuario=str(usuario.id),
+        exclude=exclude,
+        counterparty_id=tx.counterparty_bank_transaction_id,
+        related_caja_chica_id=datos.related_caja_chica_id,
+        related_payment_source_id=datos.related_payment_source_id,
+    )
+    await registrar_auditoria(
+        accion="clasificar_movimiento_bancario",
+        modulo="bank_transactions",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa),
+        registro_afectado=str(tx.id),
+        detalles={
+            "descripcion": f"Clasificó movimiento bancario {tx.description}",
+            "company_id": str(tx.company_id),
+            "transaction_id": str(tx.id),
+            "antes": antes,
+            "despues": {
+                "movement_kind": tx.movement_kind,
+                "movement_kind_source": tx.movement_kind_source,
+                "exclude_from_reconciliation": bool(tx.exclude_from_reconciliation),
+                "counterparty_bank_transaction_id": str(tx.counterparty_bank_transaction_id) if tx.counterparty_bank_transaction_id else None,
+                "related_caja_chica_id": str(tx.related_caja_chica_id) if tx.related_caja_chica_id else None,
+                "related_payment_source_id": str(tx.related_payment_source_id) if tx.related_payment_source_id else None,
+                "classification_notes": tx.classification_notes,
+            },
+        },
+        db=db,
+    )
+    await db.commit()
+    await db.refresh(tx)
+    return _tx_response(tx)
+
+
+@router.post("/{transaction_id}/link-transfer", response_model=BankTransactionResponse)
+async def vincular_transferencia_interna(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
+    transaction_id: UUID,
+    datos: BankTransferLinkRequest,
+    db: AsyncSession = Depends(get_db),
+) -> BankTransactionResponse:
+    tx = await _movimiento_en_empresa(db, transaction_id, empresa)
+    contraparte = await _movimiento_en_empresa(db, datos.counterparty_transaction_id, empresa)
+    if tx.id == contraparte.id:
+        raise HTTPException(status_code=409, detail="La contraparte no puede ser el mismo movimiento")
+    if tx.company_id != contraparte.company_id:
+        raise HTTPException(status_code=409, detail="La contraparte pertenece a otra empresa")
+    if (tx.amount + contraparte.amount) != 0:
+        # Validación determinista estricta para no enlazar pares incorrectos.
+        raise HTTPException(status_code=409, detail="Los montos no son opuestos")
+    if abs((tx.transaction_date - contraparte.transaction_date).days) > 2:
+        raise HTTPException(status_code=409, detail="Las fechas no están dentro de la ventana permitida")
+
+    notas = datos.notes or "Transferencia interna vinculada manualmente"
+    _aplicar_clasificacion(
+        tx,
+        movement_kind=TipoMovimientoBancario.TRANSFERENCIA_INTERNA,
+        source=OrigenClasificacionMovimiento.MANUAL,
+        confidence=1.0,
+        notes=notas,
+        usuario=str(usuario.id),
+        exclude=True,
+        counterparty_id=contraparte.id,
+        related_caja_chica_id=tx.related_caja_chica_id,
+        related_payment_source_id=tx.related_payment_source_id,
+    )
+    _aplicar_clasificacion(
+        contraparte,
+        movement_kind=TipoMovimientoBancario.TRANSFERENCIA_INTERNA,
+        source=OrigenClasificacionMovimiento.MANUAL,
+        confidence=1.0,
+        notes=notas,
+        usuario=str(usuario.id),
+        exclude=True,
+        counterparty_id=tx.id,
+        related_caja_chica_id=contraparte.related_caja_chica_id,
+        related_payment_source_id=contraparte.related_payment_source_id,
+    )
+    await registrar_auditoria(
+        accion="vincular_transferencia_interna",
+        modulo="bank_transactions",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa),
+        registro_afectado=str(tx.id),
+        detalles={
+            "descripcion": "Vinculó transferencia interna entre movimientos bancarios",
+            "company_id": str(tx.company_id),
+            "transaction_id": str(tx.id),
+            "counterparty_transaction_id": str(contraparte.id),
+            "amount": str(tx.amount),
+            "counterparty_amount": str(contraparte.amount),
+            "notes": notas,
+        },
+        db=db,
+    )
+    await db.commit()
+    await db.refresh(tx)
+    return _tx_response(tx)
