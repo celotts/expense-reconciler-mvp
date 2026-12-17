@@ -30,19 +30,22 @@ la carpeta.
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.archivo_real import media_type_real
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.deps import Sesion, UsuarioActual, UsuarioVerificado
+from app.core.deps import UsuarioActual
 from app.core.enums import ScanStatus
 from app.models.company import CompanyModel
 from app.models.scan_file import ScanEventModel, ScanFileModel
 from app.models.ticket import TicketModel
+from app.models.ticket_document import content_type_servible
 from app.models.user import UserModel
 from app.schemas.lectura import DiagnosticoLecturaResponse
 from app.schemas.scan import (
@@ -57,14 +60,20 @@ from app.schemas.scan import (
     ScanResetRequest,
     ScanResetResponse,
     ScanResponse,
-    ResumenScan,
     ScanStatsResponse,
 )
-from app.services import scan_registry, scan_reset, scan_service
-from app.services.scan_reset import FRASE_CONFIRMACION
-from app.services.lectura_diagnostico import diagnosticar_lectura
+from app.services import scan_registry, scan_reset, scan_service, vista_previa
+from app.services.archivado_service import carpeta_de_escaneados
+from app.services.auditoria import registrar_auditoria
+from app.services.document_service import documento_de_ticket
 from app.services.ai_client import disponibilidad as disponibilidad_ia
+from app.services.digitalizacion_directorio import (
+    EXTENSIONES_PERMITIDAS,
+    raices_permitidas,
+)
+from app.services.lectura_diagnostico import diagnosticar_lectura
 from app.services.ocr import disponibilidad as disponibilidad_ocr
+from app.services.scan_reset import FRASE_CONFIRMACION
 
 router = APIRouter(tags=["Scan"])
 
@@ -101,8 +110,15 @@ async def _archivo_o_404(db: AsyncSession, file_id: UUID) -> ScanFileModel:
     return fila
 
 
-def _de_resumen(detalle: scan_service.ResumenArchivo) -> ScanItemResponse:
-    """El dataclass del servicio al schema de la API, en un solo lugar."""
+def de_resumen(detalle: scan_service.ResumenArchivo) -> ScanItemResponse:
+    """El dataclass del servicio al schema de la API, en un solo lugar.
+
+    Publica porque la usa tambien `app/routers/expenses.py`: la carga por lote
+    devuelve el MISMO `ScanItemResponse` que el escaner de carpeta. Si cada
+    router convirtiera el resumen por su cuenta, un campo nuevo se agregaria
+    en uno y no en el otro, y el cliente recibiria dos formas distintas de
+    describir el mismo archivo.
+    """
     return ScanItemResponse(
         relative_path=detalle.relative_path,
         scan_file_id=detalle.scan_file_id,
@@ -228,28 +244,35 @@ def _reset_habilitado() -> None:
 
 
 def _reset_permitido(
-    _flag: None = Depends(_reset_habilitado),
-    usuario: UsuarioVerificado = None,  # type: ignore[assignment]
+    usuario: UsuarioActual = None,  # type: ignore[assignment]
+    contrasena: Annotated[str | None, Header(alias="X-Contrasena-Actual")] = None,
 ):
-    """El flag y la contrasena, EN ESE ORDEN.
+    """Autenticacion y contrasena del actor (401 si falta o no coincide)."""
+    from app.core.security import verificar_contrasena
 
-    Encadenarlos aqui y no declararlos sueltos en el handler es lo unico que hace
-    el orden fiable: dentro de una dependencia, `Depends(_reset_habilitado)` se
-    resuelve antes que el `UsuarioVerificado` del segundo parametro. Puestos como
-    parametros sueltos del handler, el orden no esta garantizado, y el test lo
-    demostro devolviendo 401 con el flag apagado.
-
-    Lo devuelve el usuario para que el handler lo pueda auditar aunque hoy no lo
-    use: el `actor` de un borrado es el dato que uno querria tener dentro de seis
-    meses, y anadirlo despues al endpoint es cambiar un contrato.
-    """
+    if not contrasena:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=(
+                "Falta X-Contrasena-Actual. Dar de baja una cuenta o cambiar una "
+                "contrasena pide la contrasena de quien lo hace."
+            ),
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not verificar_contrasena(contrasena, usuario.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="La contrasena no es la correcta",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return usuario
 
 
-@router.post("/reset")
+@router.post("/reset", dependencies=[Depends(_reset_habilitado)])
 async def limpiar_base_de_datos(
     cuerpo: ScanResetRequest,
-    db: Sesion,
+    request: Request,
+    db: Annotated[AsyncSession | None, Depends(get_db)] = None,
     usuario: UserModel = Depends(_reset_permitido),
 ) -> ScanResetResponse:
     """Deja la base limpia para volver a probar el escaneo.
@@ -291,7 +314,7 @@ async def limpiar_base_de_datos(
     # --- Cerrojo 3: la frase ---
     if cuerpo.confirmar != FRASE_CONFIRMACION:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
                 f"La confirmacion no es la correcta. Para borrar hay que escribir "
                 f"exactamente {FRASE_CONFIRMACION}. No se borro nada."
@@ -312,6 +335,25 @@ async def limpiar_base_de_datos(
                 "desaparezcan."
             ),
         ) from exc
+
+    # Solo la ejecucion real deja rastro de borrado: en modo simulado
+    # (`ejecutar=false`) no se borro nada, y auditarlo como borrado mentiria.
+    # `db` puede ser None: en ese caso `registrar_auditoria` abre su propia
+    # sesion, igual que los demas llamadores que no la pasan.
+    if not resultado.simulado:
+        await registrar_auditoria(
+            accion="limpiar_base",
+            modulo="scan",
+            usuario_id=str(usuario.id),
+            detalles={
+                "borrado": resultado.borrado,
+                "conteo": resultado.conteo.a_dict(),
+            },
+            rol=usuario.perfil,
+            ip=request.client.host if request.client else "desconocida",
+            resultado="exito",
+            db=db,
+        )
 
     return ScanResetResponse(
         simulado=resultado.simulado,
@@ -397,10 +439,20 @@ async def configuracion_del_escaneo(usuario: UsuarioActual) -> dict:
     Una casilla de archivado que arranca marcada cuando el archivado esta apagado es
     una forma de mover comprobantes de carpeta sin querer, y el operador no tendria
     forma de saber por que desaparecieron de la bandeja.
+
+    `rutas_permitidas` y `extensiones_permitidas` son las dos listas que la
+    pantalla de carga por lote necesita para no adivinar. Salen de las MISMAS
+    funciones que defiende el endpoint (`raices_permitidas` y la constante del
+    servicio): si el front tuviera su propia copia, una ruta cambiada en el
+    `.env` seguiria apareciendo como sugerencia y el 400 posterior pareceria un
+    error del servidor. Son informacion, no autorizacion: el back comprueba la
+    ruta de nuevo en cada peticion.
     """
     del usuario
     return {
         "carpeta": scan_service.raiz().as_posix(),
+        "rutas_permitidas": [r.as_posix() for r in raices_permitidas()],
+        "extensiones_permitidas": sorted(EXTENSIONES_PERMITIDAS),
         "carpeta_existe": scan_service.raiz().is_dir(),
         "recursivo": settings.TICKETS_SCAN_RECURSIVO,
         "max_por_corrida": settings.TICKETS_SCAN_MAX_ARCHIVOS,
@@ -509,6 +561,11 @@ async def _estadisticas(db: AsyncSession) -> ScanStatsResponse:
         por_motor=por_motor,
         intentos_totales=int(intentos or 0),
         archivos_con_error=por_estado.get(ScanStatus.ERROR.value, 0),
+        # Los duplicados se cuentan desde `scan_files.status`, no desde la
+        # accion del feed: un OMITIDO por falta de empresa tambien sale con
+        # `accion="OMITIDO"` y no es una copia. `por_estado` es la misma verdad
+        # que ya usa la pantalla, asi que aqui no se inventa una segunda cuenta.
+        archivos_duplicados=por_estado.get(ScanStatus.DUPLICADO.value, 0),
         archivos_desactualizados=int(desactualizados),
         tickets_vinculados=int(con_ticket),
         archivos_sin_ticket=total - int(con_ticket),
@@ -681,7 +738,7 @@ async def escanear(
         quedan_en_bandeja=resumen.quedan_en_bandeja,
         compras_confirmadas=resumen.compras_confirmadas,
         compras_no_confirmadas=resumen.compras_no_confirmadas,
-        detalles=[_de_resumen(d) for d in resumen.detalles],
+        detalles=[de_resumen(d) for d in resumen.detalles],
         # El total, validado aqui: el servicio lo arma como `dict` para no
         # importar de `schemas/`.
         resumen=resumen.resumen,
@@ -725,7 +782,7 @@ async def listar_registro(
             valido = ScanStatus(estado)
         except ValueError:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"{estado!r} no es un estado de escaneo. Validos: "
                     + ", ".join(s.value for s in ScanStatus)
@@ -813,6 +870,141 @@ async def detalle_archivo(
     return respuesta
 
 
+async def _bytes_del_archivo_escaneado(
+    db: AsyncSession, fila: ScanFileModel
+) -> tuple[bytes, str] | None:
+    """Los bytes del archivo escaneado, tal como estan en el disco.
+
+    Solo lectura: no se mueve, no se borra y no se reescribe nada. Se busca
+    primero en la carpeta de entrada y luego en la de escaneados (un archivo
+    ya resuelto se mueve ahi con `archivar`, con los mismos bytes). Si ya no
+    esta en ninguna de las dos, se usa el documento guardado en
+    `ticket_documents` cuando el archivo produjo un ticket: esos bytes son el
+    original respaldado, con su sha256. Sin disco ni respaldo, `None`.
+    """
+    try:
+        ruta = scan_service.ruta_de_relativo(fila.relative_path)
+    except scan_service.ArchivoFueraDeLaCarpeta:
+        ruta = None
+    if ruta is not None and ruta.is_file():
+        return ruta.read_bytes(), ruta.name
+    # Carpeta de escaneados: hermana de la de entrada, misma estructura de
+    # subdirectorios que el origen. La comprobacion va DESPUES de resolver,
+    # igual que en `ruta_de_relativo`: un symlink no se ve en la cadena.
+    base_destino = carpeta_de_escaneados()
+    candidato = (base_destino / fila.relative_path).resolve()
+    if candidato.is_relative_to(base_destino) and candidato.is_file():
+        return candidato.read_bytes(), candidato.name
+    if fila.ticket_id is not None:
+        documento = await documento_de_ticket(db, fila.ticket_id)
+        if documento is not None:
+            return (
+                documento.contenido,
+                documento.nombre_archivo or fila.relative_path,
+            )
+    return None
+
+
+@router.get("/files/{file_id}/documento", response_class=Response)
+async def documento_archivo_escaneado(
+    file_id: UUID,
+    usuario: UsuarioActual,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """El archivo escaneado, tal como esta, sin modificarlo.
+
+    Es lo que faltaba en el Escaner: un archivo "omitido" (leido sin empresa,
+    sin ticket) no tenia documento que mostrar, porque `VerDocumento` solo
+    sabe mirar `ticket_documents`. Este endpoint sirve el papel de la carpeta
+    —entrada o escaneados— para que en el detalle se vea el original al lado
+    de los datos leidos, aunque todavia no haya ticket.
+
+    El `Content-Type` sale de una lista cerrada por los BYTES, igual que en
+    `GET /tickets/{id}/documento`: un archivo que no esta en ella se sirve
+    como `application/octet-stream`, que conserva los bytes intactos.
+    Requiere autenticacion, como el de tickets: un UUID no es un secreto.
+    """
+    # La importacion va aqui y no arriba: `tickets.py` importa cosas de este
+    # modulo en otro camino, y a nivel de modulo seria un ciclo. Es el mismo
+    # patron que `diagnosticar_archivo` con `_a_diagnostico`.
+    from app.api.tickets import _nombre_seguro
+
+    del usuario
+    fila = await _archivo_o_404(db, file_id)
+    hallado = await _bytes_del_archivo_escaneado(db, fila)
+    if hallado is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "El archivo ya no está en la carpeta de entrada ni en la de "
+                "escaneados, y no tiene documento guardado."
+            ),
+        )
+    contenido, nombre = hallado
+    return Response(
+        content=contenido,
+        media_type=content_type_servible(media_type_real(contenido)),
+        headers={
+            "Content-Disposition": (
+                f'inline; filename="{_nombre_seguro(nombre)}"'
+            ),
+            "Access-Control-Expose-Headers": "Content-Disposition",
+            "Cache-Control": "private, max-age=300",
+        },
+    )
+
+
+@router.get("/files/{file_id}/documento/vista-previa", response_class=Response)
+async def vista_previa_archivo_escaneado(
+    file_id: UUID,
+    usuario: UsuarioActual,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """El archivo escaneado en un formato que el navegador SI pinta.
+
+    Solo HEIC/HEIF se convierte a JPEG, con `vista_previa.convertir_a_jpeg`:
+    un PDF, un JPEG o un PNG salen con sus bytes originales, sin tocarlos.
+    La conversion es una representacion para mostrar, no una reescritura:
+    el archivo del disco y el documento guardado siguen intactos.
+    """
+    del usuario
+    fila = await _archivo_o_404(db, file_id)
+    hallado = await _bytes_del_archivo_escaneado(db, fila)
+    if hallado is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "El archivo ya no está en la carpeta de entrada ni en la de "
+                "escaneados, y no tiene documento guardado."
+            ),
+        )
+    contenido, _nombre = hallado
+    tipo_real = media_type_real(contenido)
+    if not vista_previa.es_convertible(tipo_real):
+        return Response(
+            content=contenido,
+            media_type=content_type_servible(tipo_real),
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+    jpeg = vista_previa.convertir_a_jpeg(contenido)
+    if jpeg is None:
+        # Se sirve el original en vez de un 404: el archivo EXISTE y hay que
+        # poder mirarlo, aunque sea descargando.
+        return Response(
+            content=contenido,
+            media_type=content_type_servible(tipo_real),
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={
+            "Content-Disposition": 'inline; filename="vista_previa.jpg"',
+            "Cache-Control": "private, max-age=300",
+        },
+    )
+
+
 @router.post("/files/{file_id}/reprocess", response_model=ReprocessResponse)
 async def reprocesar_archivo(
     file_id: UUID,
@@ -844,4 +1036,4 @@ async def reprocesar_archivo(
             detail=resultado.detalle or "no se pudo reprocesar el archivo",
         )
 
-    return ReprocessResponse(archivo=_de_resumen(resultado))
+    return ReprocessResponse(archivo=de_resumen(resultado))

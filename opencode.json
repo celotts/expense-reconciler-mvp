@@ -1,4 +1,22 @@
 {
+  "model": "ollama/qwen2.5-coder-agent:7b",
+  "small_model": "ollama/qwen2.5-coder-agent:7b",
+  "agent": {
+    "build": {
+      "model": "ollama/qwen2.5-coder-agent:7b",
+      "tools": {
+        "write": true,
+        "edit": true,
+        "bash": true
+      }
+    },
+    "plan": {
+      "model": "ollama/qwen2.5-coder-agent:14b"
+    },
+    "title": {
+      "model": "ollama/qwen2.5-coder-agent:7b"
+    }
+  },
   "provider": {
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",
@@ -7,22 +25,20 @@
         "baseURL": "http://localhost:11434/v1"
       },
       "models": {
-        "qwen2.5-coder:3b": {
-          "name": "Qwen 2.5 Coder 3B (Recomendado Mac 16GB)"
+        "qwen2.5-coder-agent:7b": {
+          "name": "Qwen2.5 Coder 7B Agent (32k ctx)",
+          "tools": true,
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "qwen2.5-coder-agent:14b": {
+          "name": "Qwen2.5 Coder 14B Agent (16k ctx)",
+          "tools": true,
+          "limit": { "context": 16384, "output": 4096 }
         }
       }
     }
   },
   "mcp": {
-    "servers": {
-      "playwright": {
-        "type": "local",
-        "command": [
-          "npx",
-          "-y",
-          "@playwright/mcp@latest"
-        ]
-      }
-    }
+    "servers": {}
   }
 }

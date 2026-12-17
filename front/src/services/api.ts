@@ -5,6 +5,12 @@ import type {
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   ReporteExactitud,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  BankTransactionClassificationUpdate, BankTransferLinkRequest,
+  PaymentSource, PaymentSourceCreate, PaymentSourceUpdate, TipoFuentePago,
+  PaymentAllocation, PaymentAllocationApplyRequest, PaymentAllocationRevertRequest,
+  PaymentAllocationResult,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
+  EstadoCuentaPreview, ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
   Reconciliation, ReconciliationRunRequest, ReconciliationRunResponse,
   AccountingMapping, AccountingMappingCreate,
@@ -12,12 +18,63 @@ import type {
 } from '../types/api';
 import type { Categoria, DashboardResponse } from '../types/dashboard';
 import type {
+  DigitalizacionDirectorio,
   ScanConfig, ScanCorrida, ScanFileDetail, ScanFilePage, ScanIaEstado, ScanItem, ScanOcrEstado,
   ScanRequest, ScanResultado, ScanStats, ScanStatus,
 } from '../types/scan';
 import { estaVencido, leerToken, notificarCaducidad, SesionVencida } from './sesion';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
+
+const CLAVE_EMPRESA_ACTIVA = 'empresa_activa_id';
+
+/** Un solo sitio para la empresa activa del cliente.
+ *
+ *  El backend exige `X-Company-ID` en caja y duplicados y lo valida contra las
+ *  membresias de la BD. Si el header lo pusiera cada pantalla, una pantalla
+ *  nueva nacería sin el y el fallo se vería como un 409 inexplicable; si el
+ *  navegador guardara la empresa en cada componente, dos pestañas podrían
+ *  defender empresas distintas con el mismo token. Por eso el valor vive aqui
+ *  y `fetchApi` lo inyecta en un solo punto.
+ *
+ *  `localStorage` se lee con cuidado: los verificadores corren en Node y no
+ *  tienen esa API, y un almacenamiento bloqueado no puede impedir que la app
+ *  arranque. Guardar es una comodidad (recordar la eleccion al recargar), no
+ *  la defensa: la defensa la hace el servidor en cada peticion.
+ */
+let empresaActivaEnMemoria: string | null = null;
+
+function empresaGuardada(): string | null {
+  if (empresaActivaEnMemoria) return empresaActivaEnMemoria;
+  try {
+    return typeof localStorage === 'undefined'
+      ? null
+      : localStorage.getItem(CLAVE_EMPRESA_ACTIVA);
+  } catch {
+    return null;
+  }
+}
+
+export function fijarEmpresaActiva(companyId: string | null): void {
+  empresaActivaEnMemoria = companyId;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (companyId) localStorage.setItem(CLAVE_EMPRESA_ACTIVA, companyId);
+    else localStorage.removeItem(CLAVE_EMPRESA_ACTIVA);
+  } catch {
+    // Almacenamiento sin espacio o deshabilitado: la memoria de esta pestaña
+    // basta mientras dure. Al recargar, el contexto volvera a elegir.
+  }
+}
+
+export function empresaActivaGuardada(): string | null {
+  return empresaGuardada();
+}
+
+function cabeceraDeEmpresa(): Record<string, string> {
+  const companyId = empresaGuardada();
+  return companyId ? { 'X-Company-ID': companyId } : {};
+}
 
 /** Lo que hay que aadirle a una peticion que no es solo metodo y cuerpo. */
 interface OpcionesPeticion extends RequestInit {
@@ -30,6 +87,16 @@ interface OpcionesPeticion extends RequestInit {
    *  usuario de la pantalla de entrar y lo mandaria a una pantalla de
    *  "vuelve a entrar" que no tiene sentido porque nunca entro. */
   sinToken?: boolean;
+  /** La contrasena de quien administra, para las operaciones que comprometen
+   *  a otra cuenta. NO se guarda: solo viaja en este header, en esta peticion.
+   *  Un campo en el cuerpo habria que declararlo en cada schema y acabaria en
+   *  un log; aqui sale del mismo sitio que el token. */
+  contrasenaActual?: string;
+  /** Esta peticion ES el cierre de sesion, asi que un 401 no es una caducidad
+   *  que haya que avisar: significa que el token ya no servia, que es justo lo
+   *  que se queria. Sin esto, pulsar "Salir" con un token viejo mostraria el
+   *  aviso de "no se guardo nada" de una transaccion que nadie intento. */
+  sinAviso401?: boolean;
 }
 
 /** La cabecera de autorizacion, o `null` si no hay token que mandar.
@@ -50,8 +117,8 @@ function cabeceraDeAutorizacion(): Record<string, string> {
  *  `fetch` suelto en el login se saltaria las dos cosas, y un 401 ahi se
  *  leeria como credenciales malas, que es la unica mentira que este flujo no
  *  debe contar. */
-export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<T> {
-  const { sinToken, ...resto } = options;
+async function peticion<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<{ datos: T; cabeceras: Headers }> {
+  const { sinToken, contrasenaActual, sinAviso401, ...resto } = options;
 
   // Un `FormData` NO lleva `Content-Type`. El navegador tiene que ponerlo
   // porque es el unico que sabe donde va el boundary que separa las partes del
@@ -65,13 +132,20 @@ export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = 
     ...(esFormulario ? {} : { 'Content-Type': 'application/json' }),
     ...(sinToken ? {} : cabeceraDeAutorizacion()),
     ...(resto.headers as Record<string, string> | undefined),
+    // La contrasena de firma se pone DESPUES de los headers sueltos: una
+    // pantalla no puede decidir por su cuenta que ya está verificada.
+    ...(sinToken || !contrasenaActual ? {} : { 'X-Contrasena-Actual': contrasenaActual }),
+    // La empresa va AL FINAL a proposito: un `headers` suelto en una pantalla
+    // no puede decidir por su cuenta que empresa esta activa. El servidor
+    // validationaria el header, pero la interfaz podria seguir mostrando otra.
+    ...(sinToken ? {} : cabeceraDeEmpresa()),
   };
 
   // Comprobacion anticipada: si el token ya caduco localmente, no se manda
   // la peticion. Cae en el mismo aviso de caducidad que un 401 del servidor,
   // sin gap de ir y volver, y sobre todo sin que la transaccion caiga en un
   // estado a medio guardar. Modo guardar datos.
-  if (!sinToken) {
+  if (!sinToken && !sinAviso401) {
     const token = leerToken();
     if (estaVencido(token)) {
       void import('./sesion').then(m => m.notificarCaducidad(resto.method !== undefined && resto.method !== 'GET'));
@@ -84,7 +158,7 @@ export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = 
     headers: cabeceras,
   });
 
-  if (response.status === 401 && !sinToken) {
+  if (response.status === 401 && !sinToken && !sinAviso401) {
     // Se avisa a la puerta de sesion y ADEMAS se lanza, porque hacen falta las
     // dos cosas y para cosas distintas: el aviso saca el login, y el error le
     // dice a la pantalla que esta fallando que no fue un fallo suyo y que su
@@ -106,24 +180,61 @@ export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = 
   }
 
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: 'Error desconocido' }));
-    const detail = error.detail;
+    // El cuerpo NO siempre es JSON: un 500 de uvicorn responde `text/plain`
+    // ("Internal Server Error") y `response.json()` revienta. Antes eso se
+    // convertia en "Error desconocido", que no dice ni el codigo ni que el
+    // servidor cayo: quien lo lee cree que el front no supo que paso y repite
+    // la operacion. Se lee como TEXTO y se intenta parsear; si no es JSON, el
+    // codigo y el texto son lo unico que hay, y se muestran los dos.
+    const texto = await response.text().catch(() => '');
+    let detail: unknown;
+    try {
+      detail = texto ? JSON.parse(texto)?.detail : undefined;
+    } catch {
+      detail = undefined;
+    }
     let mensaje = `Error ${response.status}`;
     if (typeof detail === 'string') {
       mensaje = detail;
     } else if (Array.isArray(detail)) {
       mensaje = detail.map(d => d.msg || d.detail || JSON.stringify(d)).join('; ');
     } else if (detail && typeof detail === 'object') {
-      mensaje = detail.msg || detail.message || JSON.stringify(detail);
+      mensaje = (detail as { msg?: string; message?: string }).msg ||
+        (detail as { message?: string }).message || JSON.stringify(detail);
+    } else if (texto.trim()) {
+      mensaje = `${mensaje}: ${texto.trim().slice(0, 200)}`;
     }
     throw new Error(mensaje);
   }
 
   if (response.status === 204) {
-    return undefined as T;
+    return { datos: undefined as T, cabeceras: response.headers };
   }
 
-  return response.json();
+  return { datos: await response.json() as T, cabeceras: response.headers };
+}
+
+/** `fetchApi` con el counter del servidor al lado.
+ *
+ *  El total NO se cuenta aqui: se lee de `X-Total-Count`, que el backend calcula
+ *  con los MISMOS filtros que la consulta paginada. Contar lo que vino en la
+ *  pagina daria "1 de 1" aunque hubiera 200 filas, y es exactamente el fallo
+ *  que la paginacion viene a corregir. Si un endpoint todavia no manda el
+ *  header, se usa el largo de la pagina como total honesto: al menos no miente
+ *  diciendo que hay mas paginas de las que se pueden recorrer.
+ */
+export async function fetchApi<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<T> {
+  const { datos } = await peticion<T>(endpoint, options);
+  return datos;
+}
+
+export async function fetchPagina<T>(endpoint: string, options: OpcionesPeticion = {}): Promise<{ items: T[]; total: number }> {
+  const { datos, cabeceras } = await peticion<T[]>(endpoint, options);
+  const delServidor = Number(cabeceras.get('X-Total-Count'));
+  return {
+    items: datos,
+    total: cabeceras.has('X-Total-Count') && Number.isFinite(delServidor) ? delServidor : datos.length,
+  };
 }
 
 /** El comprobante original de un ticket, como Blob.
@@ -208,6 +319,55 @@ export async function fetchVistaPrevia(ticketId: string): Promise<Blob> {
   return response.blob();
 }
 
+/** El archivo escaneado de la carpeta, como Blob, y su vista previa.
+ *
+ *  El mismo patron que `fetchDocumento` / `fetchVistaPrevia`, pero sobre el
+ *  registro del escaner (`GET /scan/files/{id}/documento`) y no sobre un
+ *  ticket: un archivo "omitido" no tiene ticket y por eso no tenia documento
+ *  que mostrar. Los bytes son el original tal como esta en el disco, sin
+ *  modificarlo; la vista previa solo convierte HEIC/HEIF a JPEG para poder
+ *  pintarlo, igual que la de tickets. */
+export async function fetchDocumentoArchivo(fileId: string): Promise<BlobDocumento> {
+  const response = await fetch(`${API_BASE}/scan/files/${fileId}/documento`, {
+    headers: { ...cabeceraDeAutorizacion() },
+  });
+
+  if (response.status === 401) {
+    notificarCaducidad(false);
+    throw new SesionVencida(false);
+  }
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    const detalle = error && typeof error.detail === 'string' ? error.detail : null;
+    throw new Error(detalle || `Error ${response.status}`);
+  }
+
+  const blob = await response.blob();
+  return Object.assign(blob, {
+    disposition: response.headers.get('content-disposition'),
+  });
+}
+
+export async function fetchVistaPreviaArchivo(fileId: string): Promise<Blob> {
+  const response = await fetch(`${API_BASE}/scan/files/${fileId}/documento/vista-previa`, {
+    headers: { ...cabeceraDeAutorizacion() },
+  });
+
+  if (response.status === 401) {
+    notificarCaducidad(false);
+    throw new SesionVencida(false);
+  }
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    const detalle = error && typeof error.detail === 'string' ? error.detail : null;
+    throw new Error(detalle || `Error ${response.status}`);
+  }
+
+  return response.blob();
+}
+
 /** La descarga de un archivo, que no es JSON.
  *
  *  Va aparte de `fetchApi` porque el resultado es un `Blob` y no un objeto, y
@@ -237,7 +397,11 @@ async function fetchArchivo(endpoint: string, params: URLSearchParams): Promise<
 
 // Companies API
 export const companiesApi = {
-  list: () => fetchApi<Company[]>('/companies/'),
+  // Por omision solo activas: la plantilla no ofrece empresas cerradas. El
+  // listado con inactivas existe para poder reactivar una baja reversible.
+  list: (incluirInactivas = false) => fetchApi<Company[]>(
+    incluirInactivas ? '/companies/?incluir_inactivas=true' : '/companies/',
+  ),
   create: (data: CompanyCreate) => fetchApi<Company>('/companies/', {
     method: 'POST',
     body: JSON.stringify(data),
@@ -246,6 +410,13 @@ export const companiesApi = {
     method: 'PATCH',
     body: JSON.stringify(data),
   }),
+  desactivar: (id: string, motivo?: string) => fetchApi<Company>(`/companies/${id}/desactivar`, {
+    method: 'POST',
+    body: motivo ? JSON.stringify({ motivo }) : undefined,
+  }),
+  activar: (id: string) => fetchApi<Company>(`/companies/${id}/activar`, { method: 'POST' }),
+  // Soft delete: la fila y su evidencia siguen en la base.
+  eliminar: (id: string) => fetchApi<Company>(`/companies/${id}/eliminar`, { method: 'POST' }),
   delete: (id: string) => fetchApi<void>(`/companies/${id}`, { method: 'DELETE' }),
 };
 
@@ -260,7 +431,11 @@ export const ticketsApi = {
       sinCategoria?: boolean;
       conCategoria?: boolean;
       categoria?: string;
+      /** Filas a saltar. El total lo da el servidor en `X-Total-Count`. */
+      skip?: number;
       limit?: number;
+      /** Orden de la tabla, aplicado en el servidor antes de paginar. */
+      orden?: { campo: string; direccion: 'asc' | 'desc' };
     },
   ) => {
     const params = new URLSearchParams();
@@ -270,9 +445,14 @@ export const ticketsApi = {
     if (filters?.sinCategoria) params.append('sin_categoria', 'true');
     if (filters?.conCategoria) params.append('con_categoria', 'true');
     if (filters?.categoria) params.append('categoria', filters.categoria);
+    if (filters?.skip) params.append('skip', String(filters.skip));
     if (filters?.limit) params.append('limit', String(filters.limit));
+    if (filters?.orden) {
+      params.append('ordenar_por', filters.orden.campo);
+      params.append('direccion', filters.orden.direccion);
+    }
     const qs = params.toString();
-    return fetchApi<Ticket[]>(`/tickets/${qs ? `?${qs}` : ''}`);
+    return fetchPagina<Ticket>(`/tickets/${qs ? `?${qs}` : ''}`);
   },
   get: (id: string) => fetchApi<Ticket>(`/tickets/${id}`),
   create: (data: TicketCreate) => fetchApi<Ticket>('/tickets/', {
@@ -442,6 +622,9 @@ export const ticketsApi = {
    *  no distinguiria "el documento no esta" de "la peticion fallo". */
   documento: (ticketId: string): Promise<BlobDocumento> => fetchDocumento(ticketId),
   vistaPrevia: (ticketId: string): Promise<Blob> => fetchVistaPrevia(ticketId),
+  /** El archivo escaneado tal como esta en la carpeta, aunque no tenga ticket. */
+  documentoArchivo: (fileId: string): Promise<BlobDocumento> => fetchDocumentoArchivo(fileId),
+  vistaPreviaArchivo: (fileId: string): Promise<Blob> => fetchVistaPreviaArchivo(fileId),
 
   /** Vuelve a subir el comprobante de un ticket que ya existe.
    *
@@ -470,13 +653,76 @@ export const ticketsApi = {
       body: formData,
     });
   },
+
+  /** Digitaliza un LOTE de una sola vez, sea PDF, JPG, HEIC, TIFF o XML.
+   *
+   *  Es el mismo `POST /expenses/upload-batch` que usa la coleccion de
+   *  Insomnia y la MISMA captura que `/scan`: el router no elige el lector
+   *  por la extension, lo decide el backend por los bytes. Por eso aqui no
+   *  hay `file_type`, y por eso una carpeta mezclada entra entera.
+   *
+   *  Cada archivo se manda con la clave `files` (el nombre del parametro del
+   *  router). Un `FormData` con varios `append` de la misma clave es lo que
+   *  FastAPI lee como `list[UploadFile]`.
+   *
+   *  Quien firma el override NO se manda: `autorizado_por` sale del token
+   *  en el backend. Aqui solo se pide el motivo, que es la decision humana. */
+  uploadBatch: (
+    files: File[],
+    companyId: string,
+    opciones: { override?: boolean; motivo?: string } = {},
+  ): Promise<ScanItem[]> => {
+    const formData = new FormData();
+    files.forEach(archivo => formData.append('files', archivo));
+    formData.append('company_id', companyId);
+    formData.append('periodo_cerrado_override', String(opciones.override ?? false));
+    if (opciones.motivo) formData.append('periodo_cerrado_motivo', opciones.motivo);
+    return fetchApi<ScanItem[]>('/expenses/upload-batch', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  /** Digitaliza una carpeta del SERVIDOR. `carpeta` vacia = la configurada.
+   *
+   *  No es un `folder_path` cualquiera: el servidor solo acepta rutas dentro
+   *  de su lista blanca, y devuelve 400 si se intenta salir de ella. La lista
+   *  de archivos no permitidos llega en la respuesta con sus nombres. */
+  digitalizarDirectorio: (
+    companyId: string,
+    opciones: { carpeta?: string; override?: boolean; motivo?: string } = {},
+  ): Promise<DigitalizacionDirectorio> => {
+    const formData = new FormData();
+    formData.append('company_id', companyId);
+    if (opciones.carpeta) formData.append('carpeta', opciones.carpeta);
+    formData.append('periodo_cerrado_override', String(opciones.override ?? false));
+    if (opciones.motivo) formData.append('periodo_cerrado_motivo', opciones.motivo);
+    return fetchApi<DigitalizacionDirectorio>('/expenses/digitalizar-directorio', {
+      method: 'POST',
+      body: formData,
+    });
+  },
 };
 
 // Bank Transactions API
 export const bankTransactionsApi = {
-  list: (companyId?: string) => {
-    const params = companyId ? `?company_id=${companyId}` : '';
-    return fetchApi<BankTransaction[]>(`/bank-transactions/${params}`);
+  list: (
+    companyId?: string,
+    pagina?: { skip: number; limit: number },
+    orden?: { campo: string; direccion: 'asc' | 'desc' },
+  ) => {
+    const q = new URLSearchParams();
+    if (companyId) q.append('company_id', companyId);
+    if (pagina) {
+      q.append('skip', String(pagina.skip));
+      q.append('limit', String(pagina.limit));
+    }
+    if (orden) {
+      q.append('ordenar_por', orden.campo);
+      q.append('direccion', orden.direccion);
+    }
+    const params = q.toString();
+    return fetchPagina<BankTransaction>(`/bank-transactions/${params ? `?${params}` : ''}`);
   },
   create: (data: BankTransactionCreate) => fetchApi<BankTransaction>('/bank-transactions/', {
     method: 'POST',
@@ -487,6 +733,24 @@ export const bankTransactionsApi = {
     body: JSON.stringify(data),
   }),
   delete: (id: string) => fetchApi<void>(`/bank-transactions/${id}`, { method: 'DELETE' }),
+
+  /** Clasifica un movimiento (3D). `exclude_from_reconciliation: null` es
+   *  "automático": el servidor excluye salvo transferencia interna sin
+   *  contraparte. La empresa sale de `X-Company-ID`, no del cuerpo. */
+  clasificar: (id: string, datos: BankTransactionClassificationUpdate) =>
+    fetchApi<BankTransaction>(`/bank-transactions/${id}/classification`, {
+      method: 'PATCH',
+      body: JSON.stringify(datos),
+    }),
+
+  /** Vincula dos movimientos como transferencia interna (3D). El servidor
+   *  clasifica AMBOS como `transferencia_interna` y los excluye de la
+   *  conciliación; exige montos opuestos exactos y fechas a ≤2 días (409). */
+  vincularTransferencia: (id: string, datos: BankTransferLinkRequest) =>
+    fetchApi<BankTransaction>(`/bank-transactions/${id}/link-transfer`, {
+      method: 'POST',
+      body: JSON.stringify(datos),
+    }),
 
   // Preview CSV import
   importCsvPreview: (file: File, options: {
@@ -534,6 +798,138 @@ export const bankTransactionsApi = {
       body: formData,
     });
   },
+};
+
+// Fuentes de pago (3D, backend 3C). La empresa activa la inyecta `fetchApi`
+// en X-Company-ID; no se manda en el cuerpo ni en la query. La escritura
+// pasa por la guardia global del backend (`/payment-sources` => ADMINISTRAR),
+// así que en UI se esconde tras `puede('administrar')`, igual que bancos.
+export const paymentSourcesApi = {
+  list: (incluirInactivas = false, tipo?: TipoFuentePago) => {
+    const q = new URLSearchParams();
+    if (incluirInactivas) q.append('incluir_inactivas', 'true');
+    if (tipo) q.append('tipo', tipo);
+    const params = q.toString();
+    return fetchApi<PaymentSource[]>(`/payment-sources/${params ? `?${params}` : ''}`);
+  },
+  create: (datos: PaymentSourceCreate) => fetchApi<PaymentSource>('/payment-sources/', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  update: (id: string, datos: PaymentSourceUpdate) => fetchApi<PaymentSource>(`/payment-sources/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(datos),
+  }),
+  desactivar: (id: string) => fetchApi<PaymentSource>(`/payment-sources/${id}/desactivar`, {
+    method: 'POST',
+  }),
+  reactivar: (id: string) => fetchApi<PaymentSource>(`/payment-sources/${id}/reactivar`, {
+    method: 'POST',
+  }),
+};
+
+// Asignaciones de pago en tickets (3D, backend 3B/3C). La empresa sale de
+// X-Company-ID, nunca del cuerpo: el schema del servidor lo prohibe
+// (`extra="forbid"` en PaymentAllocationApplyIn).
+export const paymentAllocationsApi = {
+  /** Aplica un pago a un ticket. La clave de idempotencia la genera el cliente
+   *  cuando no viene: sin ella, reintentar tras un error de red crearía una
+   *  segunda asignación. Viaja en el body (el servidor también acepta el
+   *  header `Idempotency-Key`, que debe coincidir si ambos vienen). */
+  aplicar: (datos: PaymentAllocationApplyRequest) => {
+    const clave = datos.idempotency_key
+      ?? (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `pago-${Date.now()}-${Math.floor(Math.random() * 1e9)}`);
+    return fetchApi<PaymentAllocationResult>('/payment-allocations/', {
+      method: 'POST',
+      body: JSON.stringify({ ...datos, idempotency_key: clave }),
+    });
+  },
+  list: (filtros?: { ticket_id?: string; status?: 'aplicado' | 'revertido' }) => {
+    const q = new URLSearchParams();
+    if (filtros?.ticket_id) q.append('ticket_id', filtros.ticket_id);
+    if (filtros?.status) q.append('status', filtros.status);
+    const params = q.toString();
+    return fetchApi<PaymentAllocation[]>(`/payment-allocations/${params ? `?${params}` : ''}`);
+  },
+  porTicket: (ticketId: string) =>
+    fetchApi<PaymentAllocation[]>(`/payment-allocations/by-ticket/${ticketId}`),
+  /** Revierte una asignación. El `allocation_id` del body debe coincidir con
+   *  la ruta (409 si no). Revertir dos veces es idempotente en el servidor. */
+  revertir: (allocationId: string, motivo?: string) =>
+    fetchApi<PaymentAllocationResult>(`/payment-allocations/${allocationId}/revert`, {
+      method: 'POST',
+      body: JSON.stringify({ allocation_id: allocationId, reason: motivo ?? null } satisfies PaymentAllocationRevertRequest),
+    }),
+};
+
+// Catalogo de bancos y cuentas de la empresa.
+// La empresa activa la inyecta `fetchApi` en X-Company-ID; no se manda en el
+// cuerpo ni en la query, igual que en el resto de pantallas.
+export const bancosApi = {
+  listar: (incluirInactivos = false) =>
+    fetchApi<Banco[]>(`/bancos/?${incluirInactivos ? 'incluir_inactivos=true' : ''}`),
+  crear: (datos: BancoCreate) => fetchApi<Banco>('/bancos/', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  desactivar: (id: string) => fetchApi<Banco>(`/bancos/${id}/desactivar`, {
+    method: 'POST',
+  }),
+  actualizar: (id: string, datos: BancoUpdate) => fetchApi<Banco>(`/bancos/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(datos),
+  }),
+  activar: (id: string) => fetchApi<Banco>(`/bancos/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ activo: true }),
+  }),
+  cuentas: (incluirInactivas = false) =>
+    fetchApi<CuentaBancaria[]>(`/bancos/cuentas${incluirInactivas ? '?incluir_inactivas=true' : ''}`),
+  crearCuenta: (datos: CuentaCreate) => fetchApi<CuentaBancaria>('/bancos/cuentas', {
+    method: 'POST',
+    body: JSON.stringify(datos),
+  }),
+  actualizarCuenta: (id: string, datos: CuentaUpdate) =>
+    fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(datos),
+    }),
+  activarCuenta: (id: string) => fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ activa: true }),
+  }),
+  desactivarCuenta: (id: string) => fetchApi<CuentaBancaria>(`/bancos/cuentas/${id}/desactivar`, {
+    method: 'POST',
+  }),
+};
+
+// Lectura de estados de cuenta: preview (sin escribir) y confirmacion firmada.
+export const estadosCuentaApi = {
+  preview: (
+    file: File,
+    opciones: {
+      cuenta_id?: string;
+      decimal_separator?: string;
+      thousands_separator?: string;
+    } = {},
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    Object.entries(opciones).forEach(([clave, valor]) => {
+      if (valor) formData.append(clave, valor);
+    });
+    return fetchApi<EstadoCuentaPreview>('/estados-cuenta/preview', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  confirmar: (datos: ConfirmarEstadoCuentaRequest) =>
+    fetchApi<ConfirmarEstadoCuentaResponse>('/estados-cuenta/confirmar', {
+      method: 'POST',
+      body: JSON.stringify(datos),
+    }),
 };
 
 // Reconciliations API
@@ -605,12 +1001,20 @@ export const reconciliationsApi = {
 
 // Dashboard API
 export const dashboardApi = {
-  get: (companyId?: string, meses = 12) => {
+  /** La empresa la elige `X-Company-ID`, no un parametro suelto.
+   *
+   *  `companyId` sigue en la firma solo para no romper llamadores viejos, pero
+   *  NO se manda: dos sitios decidiendo la empresa producen un 409, y el
+   *  tablero es justo la pantalla donde se nota al cambiar de empresa. */
+  get: (_companyId?: string, meses = 12) => {
     const params = new URLSearchParams({ meses: String(meses) });
-    if (companyId) params.append('company_id', companyId);
     return fetchApi<DashboardResponse>(`/dashboard/?${params.toString()}`);
   },
 };
+
+// Caja chica y duplicados viven en `services/cajaChica.ts`. Se sacaron de aqui
+// porque sus rutas comparten la empresa activa: dejar dos clientes con la misma
+// URL es la forma mas barata de que uno se olvide del header.
 
 // ---------------------------------------------------------------------------
 // Informe de cierre mensual
@@ -666,6 +1070,13 @@ export type {
   Ticket, TicketCreate, TicketUpdate, TicketReviewQueue, TicketReviewRequest,
   LineaTicketUpdate,
   BankTransaction, BankTransactionCreate, BankTransactionUpdate, BankTransactionRow,
+  BankTransactionClassificationUpdate, BankTransferLinkRequest,
+  PaymentSource, PaymentSourceCreate, PaymentSourceUpdate, TipoFuentePago,
+  PaymentAllocation, PaymentAllocationApplyRequest, PaymentAllocationRevertRequest,
+  PaymentAllocationResult, EstadoPagoTicket, EstadoAsignacionPago, TipoMovimientoBancario,
+  Banco, CuentaBancaria, CuentaCreate, BancoCreate, BancoUpdate, CuentaUpdate,
+  FilaPropuesta, CandidatoCuenta, EstadoCuentaPreview, FilaConfirmada,
+  ConfirmarEstadoCuentaRequest, ConfirmarEstadoCuentaResponse,
   TicketExtractionResult,
   SpotCheckQueue, SpotCheckItem, SpotCheckRequest, SpotCheckStatus,
   SpotCheckField, ExactitudPorOrigen, ReporteExactitud, Veredicto,
@@ -673,6 +1084,11 @@ export type {
   AccountingMapping, AccountingMappingCreate,
   ReporteCierreMensual, EstadoPeriodo, ResumenGasto, ComparativoMes, Hallazgo,
   SeccionConciliacion, SeccionLectura, SeccionVerificacionHumana, SeccionPendientes,
+  CajaChicaResponse, CajaChicaCreate, CajaChicaUpdate, CajaChicaConMovimientos,
+  MovimientoCajaCreate, MovimientoCajaResponse, CierreCajaRequest,
+  ConciliacionCajaResponse, ReposicionCruzada,
+  BuscarDuplicadoRequest, DuplicadoFiscalItem, DuplicadoFiscalResponse,
+  GrupoDuplicados, ResumenDuplicados, EstadoCaja, TipoMovimientoCaja, OrigenFondo,
 } from '../types/api';
 
 // El dashboard tiene sus propias formas en `types/dashboard.ts` y se reexporta

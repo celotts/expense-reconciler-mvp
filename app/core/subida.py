@@ -100,7 +100,7 @@ async def leer_con_limite(file: UploadFile, limite: int, que: str) -> bytes:
         total += len(trozo)
         if total > limite:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=(
                     f"El archivo {que} pesa mas de {_cual(limite)}. "
                     "No se procesa. Si es un PDF con imagenes muy pesadas, "
@@ -120,3 +120,8 @@ async def leer_ticket(file: UploadFile, nombre: str = "") -> bytes:
 async def leer_csv_bancario(file: UploadFile, nombre: str = "") -> bytes:
     """Extracto o movements de banco en CSV."""
     return await leer_con_limite(file, CSV_MAX_BYTES, nombre or "del CSV")
+
+
+async def leer_estado_de_cuenta(file: UploadFile, nombre: str = "") -> bytes:
+    """Estado de cuenta en PDF o imagen. Mismo techo que un CSV grande."""
+    return await leer_con_limite(file, CSV_MAX_BYTES, nombre or "del estado de cuenta")

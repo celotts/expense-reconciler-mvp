@@ -36,12 +36,12 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from starlette.requests import Request
 
 from app.core.enums import SourceType
-from app.models.company import CompanyModel
 from app.services.capture import capture_ticket
 from app.services.document_service import (
-    documento_de_ticket, guardar_documento, reemplazar_documento,
+    documento_de_ticket, reemplazar_documento,
 )
 
 
@@ -244,6 +244,9 @@ class TestLoQueNoTieneDocumento:
             ),
             usuario=usuario_de_prueba,
             db=db_session,
+            request=Request(
+                scope={"type": "http", "client": ("127.0.0.1", 1234), "headers": []}
+            ),
         )
 
         assert ticket.documento is None

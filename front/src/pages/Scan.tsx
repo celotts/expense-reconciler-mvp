@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registrarEventoFrontend } from '../services/auditoria';
-import { companiesApi, ticketsApi, type Company, type Ticket } from '../services/api';
+import { ticketsApi, type Ticket } from '../services/api';
+import { cajaChicaApi, type CajaChica } from '../services/cajaChica';
+import { AvisoSinEmpresa, CartelEmpresaEnDigitalizacion } from '../contextos/Empresa';
+import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
+import { useNavegacion } from '../contextos/NavegacionContexto';
 import type {
+  ArchivoNoPermitido, DigitalizacionDirectorio,
   ScanConfig, ScanCorrida, ScanEvent, ScanFile, ScanFileDetail, ScanItem, ScanOcrEstado,
   ScanResultado, ScanStats, ScanStatus,
 } from '../types/scan';
-import { Button, Card, Badge, Loading, EmptyState, Select, Modal } from '../components/ui';
+import { Button, Card, Badge, Loading, EmptyState, Select, Modal, Paginacion } from '../components/ui';
 import { SCAN_STATUS_META, motorLabel, accionLabel, COLOR_ESTADO, hayDiscrepanciaDeFormato } from '../utils/scan';
-import { VerDocumento } from '../components/TicketDocumento';
+import { VerArchivoEscaneado, VerDocumento } from '../components/TicketDocumento';
 import { PanelProgreso } from '../components/ScanProgreso';
 import { CasillaArchivar } from '../components/CasillaArchivar';
 import { EstadoDeIa } from '../components/EstadoDeIa';
@@ -33,8 +38,20 @@ import { EstadoDeIa } from '../components/EstadoDeIa';
  * claro que es una decision, no un efecto de correr un escaneo.
  */
 export function Scan() {
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [companyId, setCompanyId] = useState<string>('');
+  // La empresa se elige UNA vez y viaja en `X-Company-ID`. El cartel de abajo
+  // permite cambiarla SIN abrir un segundo sitio de decision: llama al mismo
+  // `elegirEmpresa` del contexto, asi que el escaneo, el lote y el resto de la
+  // aplicacion siguen viendo la misma empresa. Un `company_id` suelto en el
+  // cuerpo seria otra verdad y el servidor lo rechazaria con 409.
+  const { empresaActiva } = useEmpresa();
+  const { puede } = usePermisos();
+  const { irA } = useNavegacion();
+  const companyId = empresaActiva?.company_id ?? '';
+  // El servidor es la autoridad (403 SIN_EMPRESA_ANULADA), pero un boton que
+  // invita a pulsar y luego falla tambien es un defecto de interfaz. Si la
+  // empresa elegida dejo de estar activa, no se escribe nada desde aqui.
+  const puedeProcesar = empresaActiva?.estado === 'activo';
+  const [cajasAbiertas, setCajasAbiertas] = useState<CajaChica[]>([]);
   const [config, setConfig] = useState<ScanConfig | null>(null);
   const [ocr, setOcr] = useState<ScanOcrEstado | null>(null);
   const [stats, setStats] = useState<ScanStats | null>(null);
@@ -75,16 +92,22 @@ export function Scan() {
       // Config, OCR y stats van en paralelo y se reportan por separado, por la
       // misma razon que en el muestreo: si uno falla y los otros no, mostrar una
       // sola pantalla de error hides lo que si funciona.
-      const [c, o, s, f] = await Promise.allSettled([
+      const [c, o, s, f, cajas] = await Promise.allSettled([
         ticketsApi.scanConfig(),
         ticketsApi.scanOcr(),
         ticketsApi.scanStats(),
-        ticketsApi.scanFiles({
-          estado: filtro || undefined,
-          companyId: companyId || undefined,
-          limit: POR_PAGINA,
-          offset: pagina * POR_PAGINA,
-        }),
+        // Sin empresa activa NO se pide el registro: antes esta pantalla
+        // ofrecia "Todas las empresas" y mostraba comprobantes ajenos. El
+        // aviso de arriba dice por que la lista esta vacia.
+        companyId
+          ? ticketsApi.scanFiles({
+            estado: filtro || undefined,
+            companyId,
+            limit: POR_PAGINA,
+            offset: pagina * POR_PAGINA,
+          })
+          : Promise.resolve({ archivos: [], total: 0 }),
+        companyId ? cajaChicaApi.list() : Promise.resolve([]),
       ]);
       setConfig(c.status === 'fulfilled' ? c.value : null);
       // La casilla se siembra con el valor REAL del servidor. Solo la primera
@@ -96,6 +119,11 @@ export function Scan() {
       }
       setOcr(o.status === 'fulfilled' ? o.value : null);
       setStats(s.status === 'fulfilled' ? s.value : null);
+      setCajasAbiertas(
+        cajas.status === 'fulfilled'
+          ? cajas.value.filter((caja) => caja.estado !== 'cerrada')
+          : [],
+      );
       if (f.status === 'fulfilled') {
         setArchivos(f.value.archivos);
         setTotalArchivos(f.value.total);
@@ -110,11 +138,6 @@ export function Scan() {
 
   useEffect(() => { cargar(); }, [cargar]);
   useEffect(() => { if (corrida) setPreparando(false); }, [corrida]);
-  useEffect(() => { companiesApi.list().then(setCompanies).catch(() => setCompanies([])); }, []);
-  // Si solo hay UNA empresa, preseleccionarla por defecto (no todas)
-  useEffect(() => {
-    if (companies.length === 1) setCompanyId(companies[0].id);
-  }, [companies]);
 
   /** Corta el sondeo. Lo usan el `finally` del escaneo y el cleanup del unmount. */
   const clearIntervalActivo = useCallback(() => {
@@ -259,16 +282,34 @@ export function Scan() {
           </p>
         </div>
         <div className="w-56">
-          <Select
-            value={companyId}
-            onChange={(e) => { setCompanyId(e.target.value); setPagina(0); }}
-            options={[
-              { value: '', label: 'Todas las empresas' },
-              ...companies.map(c => ({ value: c.id, label: c.name })),
-            ]}
-          />
+          <p className="text-xs font-medium text-gray-500">Empresa activa</p>
+          <p className="mt-1 text-sm font-semibold text-gray-900 truncate" title={empresaActiva?.name}>
+            {empresaActiva?.name ?? 'Sin empresa activa'}
+          </p>
         </div>
       </div>
+
+      <div className="mb-4 space-y-3">
+        <AvisoSinEmpresa mensaje="Elige una empresa activa en la barra lateral antes de escanear. Sin ella no se puede atribuir ningún comprobante ni crear tickets." />
+        <CartelEmpresaEnDigitalizacion />
+      </div>
+
+      {cajasAbiertas.length > 0 && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-medium text-gray-900">Cajas chicas abiertas</p>
+              <p className="mt-1 text-sm text-gray-600">
+                {cajasAbiertas.map((caja) => caja.nombre).join(' · ')}
+              </p>
+              <p className="mt-1 text-xs text-gray-500">
+                Los comprobantes con huella fiscal repetida se avisan en el resultado de la pasada.
+              </p>
+            </div>
+            <Button variant="secondary" onClick={() => irA('cajachica')}>Ver caja chica</Button>
+          </div>
+        </Card>
+      )}
 
       {config && <PanelConfig config={config} />}
       {ocr && <PanelOcr ocr={ocr} />}
@@ -286,7 +327,7 @@ export function Scan() {
         config={config}
       />
 
-      <div className="mt-6 flex flex-wrap gap-3">
+      {puede('crear') && <div className="mt-6 flex flex-wrap gap-3">
         {/*
           Dos botones y no uno con una casilla. "Escanear" sin empresa inventaria
           y es seguro: nadie puede crear un gasto por accidente. "Escanear y
@@ -294,21 +335,34 @@ export function Scan() {
           elegida y se apaga sin ella. Un solo boton con un parametro opcional
           deja la decision de crear tickets escondida en un estado que nadie ve.
         */}
-        <Button onClick={() => escanear(false)} disabled={escaneando || !companyId} title={companyId ? undefined : 'Elige una empresa para escanear'} className={preparando ? 'opacity-80 cursor-wait' : ''}>
+        <Button onClick={() => escanear(false)} disabled={escaneando || !puedeProcesar} title={puedeProcesar ? undefined : 'La empresa elegida no esta activa: no se puede escanear'} className={preparando ? 'opacity-80 cursor-wait' : ''}>
           {preparando ? (
             <span className="flex items-center gap-2"><span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> Iniciando…</span>
           ) : escaneando ? 'Escaneando...' : 'Escanear (solo inventariar)'}
         </Button>
         <Button
           onClick={() => escanear(true)}
-          disabled={escaneando || !companyId}
-          title={companyId ? undefined : 'Elige una empresa: sin ella no se puede atribuir ningún gasto'}
+          disabled={escaneando || !puedeProcesar}
+          title={puedeProcesar ? undefined : 'La empresa elegida no esta activa: solo se pueden consultar sus datos'}
         >
           {preparando ? (
             <span className="flex items-center gap-2"><span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> Iniciando…</span>
           ) : escaneando ? 'Escaneando...' : 'Escanear y crear tickets'}
         </Button>
-      </div>
+      </div>}
+
+      {/* La carga por lote es la OTRA puerta de entrada: la de arriba lee una
+          carpeta del SERVIDOR; esta manda archivos de ESTA maquina. Las dos
+          pasan por el mismo `procesar_archivo`, asi que no hay dos lectores
+          que puedan divergir. Va junto a los botones y no en Tickets porque
+          ahi el archivo se sube uno a uno y se puede corregir antes de crear
+          el ticket; aqui se digitaliza un monton de una vez. */}
+      <CargaPorLote
+        companyId={companyId}
+        carpetaDefecto={config?.carpeta}
+        rutasPermitidas={config?.rutas_permitidas}
+        extensionesPermitidas={config?.extensiones_permitidas}
+      />
 
       {/* Antes del panel, no despues: si hay un modelo configurado que no esta
           instalado, eso explica POR QUE los tickets de abajo salieron como
@@ -397,6 +451,429 @@ export function Scan() {
           />
         </Modal>
       )}
+    </div>
+  );
+}
+
+/** Carga de archivos de ESTA maquina, en una sola accion y con formatos mezclados.
+ *
+ *  La ruta de arriba lee una carpeta del servidor; esta manda los bytes desde
+ *  el navegador. Las dos caen en `procesar_archivo`, asi que el PDF con capa
+ *  de texto, el JPG con OCR y el HEIC con vision no pueden divergir: no hay
+ *  un segundo lector aqui, solo una segunda puerta de entrada.
+ *
+ *  El `accept` del selector es una comodidad, no una decision: si el nombre
+ *  miente (hay un `IMG_4253.HEIC` que por sus bytes es JPEG), el backend lee
+ *  los bytes y el resultado sigue siendo el mismo. Por eso el texto de abajo
+ *  lo dice, y por eso no se calcula `file_type` en el front.
+ */
+export function CargaPorLote({
+  carpetaDefecto = '',
+  rutasPermitidas = [],
+  extensionesPermitidas = [],
+}: {
+  /** Se conserva como prop opcional solo para los verificadores que montan
+   *  este componente sin la aplicacion. La peticion usa la empresa activa del
+   *  contexto; un prop de una pantalla no puede decidirla. */
+  companyId?: string;
+  carpetaDefecto?: string;
+  rutasPermitidas?: string[];
+  extensionesPermitidas?: string[];
+}) {
+  const { empresaActiva } = useEmpresa();
+  const { puede } = usePermisos();
+  const companyId = empresaActiva?.company_id ?? '';
+  // Igual que en el escaner de carpeta: con empresa anulada no se ofrece la
+  // accion, aunque una lista de permisos vieja diga que puede crear.
+  const puedeProcesar = empresaActiva?.estado === 'activo';
+  const [archivos, setArchivos] = useState<File[]>([]);
+  const [procesando, setProcesando] = useState(false);
+  const [resultado, setResultado] = useState<ScanItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [override, setOverride] = useState(false);
+  const [motivo, setMotivo] = useState('');
+  const carpetaRef = useRef<HTMLInputElement>(null);
+
+  // La ruta por omision NO se escribe a mano en el front: sale de `/scan/config`,
+  // que es el mismo sitio del que sale la carpeta del escaner de arriba. Si la
+  // configuracion cambia, el campo la sigue; si el operador ya escribio otra,
+  // no se la pisamos por debajo.
+  const [ruta, setRuta] = useState(carpetaDefecto);
+  const [resultadoRuta, setResultadoRuta] = useState<DigitalizacionDirectorio | null>(null);
+  const [procesandoRuta, setProcesandoRuta] = useState(false);
+  const [errorRuta, setErrorRuta] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRuta(anterior => anterior || carpetaDefecto);
+  }, [carpetaDefecto]);
+
+  useEffect(() => {
+    // `webkitdirectory` no esta en los tipos de React. Se pone como atributo
+    // crudo para que el navegador deje elegir una carpeta entera: es la unica
+    // forma de mandar "la carpeta con jpg, pdf y lo demas" en un solo gesto.
+    const entrada = carpetaRef.current;
+    if (!entrada) return;
+    entrada.setAttribute('webkitdirectory', '');
+    entrada.setAttribute('directory', '');
+  }, []);
+
+  const tomar = (lista: FileList | null) => {
+    if (!lista) return;
+    setArchivos(Array.from(lista));
+    setResultado(null);
+    setError(null);
+  };
+
+  const enviar = async () => {
+    if (archivos.length === 0) return;
+    setProcesando(true);
+    setError(null);
+    try {
+      setResultado(await ticketsApi.uploadBatch(archivos, companyId, {
+        override,
+        motivo: motivo.trim() || undefined,
+      }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo digitalizar el lote');
+      setResultado(null);
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const enviarDirectorio = async () => {
+    setProcesandoRuta(true);
+    setErrorRuta(null);
+    try {
+      setResultadoRuta(await ticketsApi.digitalizarDirectorio(companyId, {
+        carpeta: ruta.trim() || undefined,
+        override,
+        motivo: motivo.trim() || undefined,
+      }));
+    } catch (e) {
+      setErrorRuta(e instanceof Error ? e.message : 'No se pudo digitalizar la ruta');
+      setResultadoRuta(null);
+    } finally {
+      setProcesandoRuta(false);
+    }
+  };
+
+  // El accept se arma con la lista del servidor para no ofrecer `.txt` (que el
+  // backend rechaza) ni quedarse viejo cuando se agregue un formato nuevo. Es
+  // comodidad, no decision: si el nombre miente, los bytes mandan.
+  const accept = extensionesPermitidas.length > 0
+    ? extensionesPermitidas.join(',')
+    : '.pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tif,.tiff,.heic,.heif,.psd,.xml';
+
+  return (
+    <Card className="mt-4">
+      <h3 className="font-semibold text-gray-900">Digitalizar desde esta máquina</h3>
+      <p className="text-sm text-gray-600 mt-1">
+        PDF, JPG, PNG, HEIC, TIFF o XML: <strong>mezcla los formatos en la misma carga</strong>.
+        El tipo lo decide el backend por los bytes, no por el nombre ni por lo que
+        diga el selector. Los archivos se leen con el mismo pipeline que el escáner
+        de carpeta y se registran en `scan_files`, así que reenviar los mismos bytes
+        no crea tickets duplicados.
+      </p>
+      <div className="mt-3 space-y-3">
+        <AvisoSinEmpresa mensaje="Elige una empresa activa para digitalizar. Sin ella no se puede atribuir ningún comprobante ni crear tickets." />
+        <CartelEmpresaEnDigitalizacion />
+      </div>
+
+      <input
+        id="carga-lote-archivos"
+        type="file"
+        multiple
+        accept={accept}
+        onChange={e => tomar(e.target.files)}
+        className="sr-only"
+      />
+      <input
+        ref={carpetaRef}
+        id="carga-lote-carpeta"
+        type="file"
+        multiple
+        onChange={e => tomar(e.target.files)}
+        className="sr-only"
+      />
+
+      {puede('crear') && <div className="mt-3 flex flex-wrap gap-3">
+        <Button
+          variant="secondary"
+          onClick={() => document.getElementById('carga-lote-archivos')?.click()}
+          disabled={procesando}
+        >
+          Elegir archivos
+        </Button>
+        <Button
+          variant="secondary"
+          onClick={() => document.getElementById('carga-lote-carpeta')?.click()}
+          disabled={procesando}
+          title="Selecciona una carpeta completa; se mandan todos sus archivos"
+        >
+          Elegir carpeta
+        </Button>
+        <Button
+          onClick={enviar}
+          disabled={archivos.length === 0 || procesando || !puedeProcesar}
+          title={puedeProcesar ? undefined : 'La empresa elegida no esta activa: solo se pueden consultar sus datos'}
+        >
+          {procesando
+            ? 'Digitalizando…'
+            : `Digitalizar ${archivos.length} ${archivos.length === 1 ? 'archivo' : 'archivos'}`}
+        </Button>
+      </div>}
+
+      {archivos.length > 0 && !procesando && (
+        <p className="text-xs text-gray-500 mt-2">
+          {archivos.length} seleccionados: {archivos.slice(0, 5).map(a => a.name).join(', ')}
+          {archivos.length > 5 ? ` … y ${archivos.length - 5} más` : ''}
+        </p>
+      )}
+
+      {/* La otra forma de leer un directorio: escribir la ruta en el SERVIDOR.
+          La de arriba elige carpetas de ESTA maquina; esta no puede leer el
+          disco del navegador, asi que el backend valida que la ruta caiga
+          dentro de su lista blanca. No es una sugerencia: `/etc` da 400. */}
+      <div className="mt-4 pt-4 border-t border-gray-200">
+        <h4 className="font-medium text-gray-900">Ruta del servidor</h4>
+        <p className="text-xs text-gray-600 mt-1">
+          Vacía usa la carpeta configurada. Para otra, elige o escribe una ruta
+          dentro de las permitidas por el servidor. Se leen imágenes y PDF (y
+          XML), y se informa por nombre qué archivos se quedaron fuera.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input
+            id="carga-lote-ruta"
+            type="text"
+            list="carga-lote-rutas"
+            value={ruta}
+            onChange={e => setRuta(e.target.value)}
+            placeholder={carpetaDefecto || '/ruta/permitida'}
+            className="flex-1 min-w-64 border border-gray-300 rounded-md px-3 py-2 text-sm font-mono"
+            disabled={procesandoRuta}
+          />
+          <datalist id="carga-lote-rutas">
+            {rutasPermitidas.map(r => <option key={r} value={r} />)}
+          </datalist>
+          <Button
+            onClick={enviarDirectorio}
+            disabled={procesandoRuta || !puedeProcesar}
+            title={puedeProcesar ? undefined : 'La empresa elegida no esta activa: no se pueden cargar facturas'}
+          >
+            {procesandoRuta ? 'Digitalizando ruta…' : 'Digitalizar esta ruta'}
+          </Button>
+        </div>
+        {rutasPermitidas.length > 0 && (
+          <p className="text-xs text-gray-500 mt-2">
+            Rutas permitidas:{' '}
+            {rutasPermitidas.map((r, i) => (
+              <span key={r}>
+                {i > 0 && ' · '}
+                <button
+                  type="button"
+                  className="font-mono underline decoration-dotted"
+                  onClick={() => setRuta(r)}
+                  title="Usar esta ruta"
+                >
+                  {r}
+                </button>
+              </span>
+            ))}
+          </p>
+        )}
+        {errorRuta && (
+          <div className="mt-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm">
+            {errorRuta}
+          </div>
+        )}
+        {resultadoRuta && <PanelResultadoDirectorio resultado={resultadoRuta} />}
+      </div>
+
+      <label className="mt-3 flex items-start gap-2 text-sm text-gray-700">
+        <input
+          type="checkbox"
+          checked={override}
+          onChange={e => setOverride(e.target.checked)}
+          disabled={procesando}
+          className="mt-0.5 w-4 h-4 text-blue-600 rounded"
+        />
+        <span>
+          Autorizar la lectura de periodos cerrados. Quien firma sale de tu sesión,
+          no de este formulario; el motivo queda en el ticket.
+        </span>
+      </label>
+      {override && (
+        <div className="mt-2">
+          <label htmlFor="carga-lote-motivo" className="block text-xs text-gray-600 mb-1">
+            Motivo (obligatorio para que la autorización sea trazable)
+          </label>
+          <input
+            id="carga-lote-motivo"
+            type="text"
+            value={motivo}
+            onChange={e => setMotivo(e.target.value)}
+            placeholder="Factura tardía del mes cerrado, revisada por la contadora"
+            className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm"
+          />
+        </div>
+      )}
+
+      {error && (
+        <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm">
+          {error}
+        </div>
+      )}
+
+      {resultado && <PanelResultadoLote resultado={resultado} archivos={archivos} />}
+    </Card>
+  );
+}
+
+/** El resultado se empareja con el archivo LOCAL por posicion.
+ *
+ *  El backend devuelve los items en el mismo orden en que los mando el router,
+ *  y el router los procesa en secuencia. `relative_path` es el sha256 por
+ *  diseno (es la clave de dedup), asi que no sirve para decirle al operador
+ *  cual de sus archivos fallo: el nombre que elijo aqui viene del `File`. */
+export function PanelResultadoLote({
+  resultado,
+  archivos,
+  nombres,
+  formatos,
+}: {
+  resultado: ScanItem[];
+  archivos: File[];
+  /** Nombres del directorio, en el mismo orden que `resultado`. */
+  nombres?: string[];
+  /** Tipos detectados por los bytes, en el mismo orden. Distinto de `origen`. */
+  formatos?: string[];
+}) {
+  if (resultado.length === 0) return null;
+
+  const creados = resultado.filter(r => r.accion === 'CREADO').length;
+  const periodoCerrado = resultado.filter(r => r.accion === 'PERIODO_CERRADO').length;
+
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap gap-2 text-sm mb-2">
+        <Badge variant="info">{resultado.length} archivos</Badge>
+        <Badge variant="success">{creados} creados</Badge>
+        {periodoCerrado > 0 && (
+          <Badge variant="warning">{periodoCerrado} en periodo cerrado</Badge>
+        )}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="min-w-full text-sm">
+          <thead className="text-xs uppercase text-gray-500 border-b">
+            <tr>
+              <th className="py-2 pr-3 text-left">Archivo</th>
+              <th className="py-2 pr-3 text-left">Qué pasó</th>
+              <th className="py-2 pr-3 text-left">Estado</th>
+              <th className="py-2 pr-3 text-left">Bytes y lector</th>
+              <th className="py-2 pr-3 text-left">Datos leídos y veredicto</th>
+            </tr>
+          </thead>
+          <tbody>
+            {resultado.map((item, indice) => (
+              <tr key={item.scan_file_id ?? `${item.relative_path}-${indice}`} className="border-b last:border-0 align-top">
+                <td className="py-2 pr-3 font-mono text-xs break-all">
+                  {nombres?.[indice] ?? archivos[indice]?.name ?? item.relative_path}
+                </td>
+                <td className="py-2 pr-3">{accionLabel(item.accion)}</td>
+                <td className="py-2 pr-3">
+                  <span className={`px-2 py-0.5 rounded text-xs ${COLOR_ESTADO[item.status] ?? ''}`}>
+                    {SCAN_STATUS_META[item.status]?.label ?? item.status}
+                  </span>
+                </td>
+                <td className="py-2 pr-3">
+                  {formatos?.[indice] ? (
+                    <span className="text-xs font-mono">
+                      bytes={formatos[indice]} · lector={motorLabel(item.origen)}
+                    </span>
+                  ) : (
+                    motorLabel(item.origen)
+                  )}
+                </td>
+                <td className="py-2 pr-3">
+                  {item.datos ? (
+                    <span className="text-xs">
+                      {item.datos.provider_name ?? 'sin proveedor'} ·{' '}
+                      {item.datos.total_amount ? `$${item.datos.total_amount}` : 'sin total'} ·{' '}
+                      <span className="font-medium">
+                        veredicto: {item.datos.extraction_status ?? 'sin decidir'}
+                      </span>
+                      {item.datos.validation_errors && (
+                        <span className="block text-amber-700">
+                          {item.datos.validation_errors}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-500">
+                      {item.detalle ?? 'sin ticket'}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** Resultado de una ruta del servidor: primero lo que NO se leyó.
+ *
+ *  Los rechazados van arriba y con su nombre. Es la unica parte de la respuesta
+ *  que el operador tiene que ARREGLAR en su carpeta: un PDF y un JPG ya se
+ *  leyeron, pero un `.docx` sigue ahi esperando a que alguien decida que hacer.
+ *  Si se pintara abajo, despues de una tabla de veinte filas, nadie lo veria.
+ */
+export function PanelResultadoDirectorio({ resultado }: { resultado: DigitalizacionDirectorio }) {
+  const rechazados = resultado.archivos_no_permitidos;
+
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap gap-2 text-sm mb-2">
+        <Badge variant="info">{resultado.archivos.length} leídos</Badge>
+        {rechazados.length > 0 && (
+          <Badge variant="warning">{rechazados.length} no permitidos</Badge>
+        )}
+        {resultado.archivos_omitidos_por_tope > 0 && (
+          <Badge variant="warning">
+            {resultado.archivos_omitidos_por_tope} por tope de corrida
+          </Badge>
+        )}
+      </div>
+
+      <p className="text-xs text-gray-500 mb-2 font-mono break-all">
+        {resultado.carpeta}
+      </p>
+
+      {rechazados.length > 0 && (
+        <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+          <p className="text-sm font-medium text-amber-900 mb-2">
+            Estos archivos NO se digitalizaron:
+          </p>
+          <ul className="list-disc pl-5 text-sm text-amber-900">
+            {rechazados.map((archivo: ArchivoNoPermitido, indice: number) => (
+              <li key={`${archivo.nombre}-${indice}`}>
+                <span className="font-mono break-all">{archivo.nombre}</span>
+                <span className="text-amber-700"> — {archivo.motivo}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <PanelResultadoLote
+        resultado={resultado.archivos}
+        archivos={[]}
+        nombres={resultado.nombres}
+        formatos={resultado.formatos}
+      />
     </div>
   );
 }
@@ -534,6 +1011,11 @@ function PanelResultado({ resultado }: { resultado: ScanResultado }) {
                   </span>
                 )}
                 {d.confianza !== null && ` · ${d.confianza.toFixed(2)}`}
+                {d.datos?.advertencia_duplicado_fiscal && (
+                  <span className="ml-1 text-xs text-amber-700" role="status">
+                    · huella fiscal repetida
+                  </span>
+                )}
               </span>
             </li>
           ))}
@@ -549,6 +1031,7 @@ function PanelStats({ stats }: { stats: ScanStats }) {
       <Contador etiqueta="Archivos" valor={stats.total_archivos} />
       <Contador etiqueta="Con ticket" valor={stats.tickets_vinculados} />
       <Contador etiqueta="Con error" valor={stats.archivos_con_error} tono="danger" />
+      <Contador etiqueta="Duplicados" valor={stats.archivos_duplicados} />
       <Contador etiqueta="Sin ticket" valor={stats.archivos_sin_ticket} tono="warning" />
       {/*
         El desactualizado va aparte y con su propio tono, aunque se ponga en
@@ -599,7 +1082,19 @@ function Contador({ etiqueta, valor, tono = 'default' }: {
   );
 }
 
-function TablaArchivos({ archivos, onAbrir }: {
+/** El nombre del archivo, sin la carpeta. `relative_path` puede traer
+ *  subdirectorios, y un boton que dice `2026/octubre/IMG_4409.heic` no es el
+ *  nombre de la imagen que el operador busca en su carpeta. La ruta completa se
+ *  conserva en el `title` para que dos archivos con el mismo nombre en carpetas
+ *  distintas no se confundan. */
+export function nombreDelArchivo(ruta: string): string {
+  return ruta.split(/[\\/]/).filter(Boolean).pop() ?? ruta;
+}
+
+/** Exportada para el verificador: monta la tabla con filas reales y mira el
+ *  HTML. `tsc` pasa con un texto muerto en la columna Archivo; por eso la
+ *  comprobacion es sobre lo que se pinta, no sobre el tipo de la fila. */
+export function TablaArchivos({ archivos, onAbrir }: {
   archivos: ScanFile[]; onAbrir: (id: string) => void;
 }) {
   return (
@@ -621,8 +1116,30 @@ function TablaArchivos({ archivos, onAbrir }: {
         <tbody className="divide-y divide-gray-100">
           {archivos.map(f => (
             <tr key={f.id} className="hover:bg-gray-50">
+              {/* LA COLUMNA ARCHIVO ES UN BOTON, Y LLEVA EL NOMBRE DE LA IMAGEN.
+               *
+               *  Antes era texto: para ver el comprobante habia que usar la
+               *  columna "Detalle", al final de la fila, que no tenia ninguna
+               *  relacion visible con el archivo que se estaba mirando. La
+               *  columna que dice `IMG_4409.heic` es la que invita a pulsar, y
+               *  por eso es la que tiene que abrir el papel.
+               *
+               *  El nombre del boton es el NOMBRE del archivo (sin la carpeta),
+               *  que es lo que el operador reconoce; la ruta completa sigue en
+               *  el `title`. Abre el mismo detalle que "Detalle": ahi estan el
+               *  archivo escaneado y, si existe, el ticket con su comprobante.
+               *  No se deshabilita cuando no hay ticket: un archivo rechazado
+               *  tambien tiene papel que mirar, y es justo el que alguien tiene
+               *  que revisar. */}
               <td className="px-4 py-2 font-mono text-xs truncate max-w-xs" title={f.relative_path}>
-                {f.relative_path}
+                <button
+                  type="button"
+                  onClick={() => onAbrir(f.id)}
+                  className="text-left text-blue-600 hover:text-blue-800 hover:underline"
+                  title={`Ver el archivo ${nombreDelArchivo(f.relative_path)} y su ticket, si tiene`}
+                >
+                  {nombreDelArchivo(f.relative_path)}
+                </button>
               </td>
               <td className="px-4 py-2 text-xs text-gray-700 truncate max-w-[160px]" title={f.ticket_negocio ?? ''}>
                 {f.ticket_negocio ?? '—'}
@@ -690,28 +1207,6 @@ function TablaArchivos({ archivos, onAbrir }: {
   );
 }
 
-function Paginacion({ pagina, porPagina, total, onCambiar }: {
-  pagina: number; porPagina: number; total: number; onCambiar: (p: number) => void;
-}) {
-  const paginas = Math.ceil(total / porPagina);
-  if (paginas <= 1) return null;
-  return (
-    <div className="flex items-center justify-between mt-3 text-sm">
-      <span className="text-gray-500">
-        Página {pagina + 1} de {paginas} · {total} archivos
-      </span>
-      <div className="flex gap-2">
-        <Button variant="secondary" size="sm" disabled={pagina === 0} onClick={() => onCambiar(pagina - 1)}>
-          Anterior
-        </Button>
-        <Button variant="secondary" size="sm" disabled={pagina >= paginas - 1} onClick={() => onCambiar(pagina + 1)}>
-          Siguiente
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function DetalleArchivo({ detalle, ticket, onReprocesar, onCerrar }: {
   detalle: ScanFileDetail;
   /** El ticket del archivo, o `null` si no se pudo cargar. `VerDocumento` lo
@@ -753,26 +1248,17 @@ function DetalleArchivo({ detalle, ticket, onReprocesar, onCerrar }: {
       )}
 
       {/*
-        El comprobante se pide aqui y no en la tabla por una razon concreta:
-        `VerDocumento` decide si hay documento mirando `ticket.tiene_documento`,
-        y `scan_files` solo tiene el `ticket_id`. Pintar el boton a ciegas y que
-        el propio boton diga "no hay documento" seria peor que no offercerlo: el
-        escaner SI puede tener archivos sin ticket, y no todos los tickets
-        tienen el papel pegado.
+        El original, al lado de los datos leidos, haya ticket o no. Con
+        ticket se muestra el documento guardado (`VerDocumento`); sin ticket,
+        el archivo escaneado de la carpeta (`VerArchivoEscaneado`), que es el
+        mismo papel. Antes, un archivo "omitido" no mostraba nada y el aviso
+        mandaba a la pantalla de Tickets, donde no hay ticket que ver.
       */}
-      {ticket
-        ? (
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-gray-600">Comprobante original:</span>
-            <VerDocumento ticket={ticket} />
-          </div>
-        )
-        : detalle.ticket_id && (
-          <p className="text-sm text-gray-500">
-            Ticket <span className="font-mono">{detalle.ticket_id.slice(0, 8)}</span> · el
-            comprobante original se ve en la pantalla de Tickets.
-          </p>
-        )}
+      {ticket ? (
+        <VerDocumento ticket={ticket} abiertoPorDefecto />
+      ) : (
+        <VerArchivoEscaneado fileId={detalle.id} nombre={detalle.relative_path} />
+      )}
 
       <div>
         <p className="font-medium text-gray-700 mb-1 text-sm">Historial</p>

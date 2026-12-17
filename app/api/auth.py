@@ -24,6 +24,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import func, select
 
 from app.core.deps import Sesion, UsuarioActual
+from app.core.enums import EstadoEmpresa
+from app.core.permisos import permisos_de_rol
 from app.core.rate_limit import (
     anotar_intento_exitoso,
     anotar_intento_fallido,
@@ -35,12 +37,21 @@ from app.core.security import (
     verificar_contrasena,
 )
 from app.core.time import utcnow
+from app.models.company import CompanyModel
 from app.models.user import UserModel
-from app.schemas.auth import LoginRequest, TokenResponse, UsuarioResponse
+from app.models.usuario_empresa import UsuarioEmpresaModel
+from app.schemas.auth import (
+    LoginRequest,
+    MembresiaEmpresaResponse,
+    TokenResponse,
+    UsuarioResponse,
+)
 from app.services.auditoria import (
     registrar_intento_fallido_auditoria,
     registrar_login_auditoria,
+    registrar_logout_auditoria,
 )
+from app.services.revocacion import revocar_token_actual
 
 router = APIRouter()
 
@@ -129,6 +140,7 @@ async def login(datos: LoginRequest, request: Request, db: Sesion) -> TokenRespo
             rol=None,
             ip=ip,
             motivo='usuario_no_existe',
+            db=db,
         )
         raise _credenciales_malas()
 
@@ -143,9 +155,11 @@ async def login(datos: LoginRequest, request: Request, db: Sesion) -> TokenRespo
             modulo='auth',
             accion='login',
             usuario_identificacion=correo,
+            usuario_id=str(usuario.id),
             rol=None,
             ip=ip,
             motivo='contrasena_incorrecta',
+            db=db,
         )
         raise _credenciales_malas()
 
@@ -160,9 +174,11 @@ async def login(datos: LoginRequest, request: Request, db: Sesion) -> TokenRespo
             modulo='auth',
             accion='login',
             usuario_identificacion=correo,
+            usuario_id=str(usuario.id),
             rol=None,
             ip=ip,
             motivo='cuenta_inactiva',
+            db=db,
         )
         raise _credenciales_malas()
 
@@ -194,6 +210,33 @@ async def login(datos: LoginRequest, request: Request, db: Sesion) -> TokenRespo
     )
 
 
+@router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["Auth"],
+    summary="Cerrar sesion",
+)
+async def logout(usuario: UsuarioActual, request: Request, db: Sesion) -> None:
+    """Cierra la sesion en el SERVIDOR y deja el rastro en auditoria.
+
+    El `jti` sale de la peticion autenticada, no del cuerpo: se escribe en
+    `tokens_revocados` (append-only) y se borra la fila de actividad. El token
+    deja de servir en la SIGUIENTE peticion aunque el cliente no haya borrado
+    nada, que es lo que distingue un logout de un aviso al navegador.
+
+    Los tokens anteriores al `jti` no se pueden revocar: no hay valor que
+    escribir. Siguen valiendo hasta su `exp`, y esto lo dice aqui en vez de
+    prometer un cierre que no ocurre.
+    """
+    await revocar_token_actual(request, db, usuario.id, "logout")
+    await registrar_logout_auditoria(
+        usuario_id=str(usuario.id),
+        rol=usuario.perfil,
+        ip=_ip(request),
+        db=db,
+    )
+
+
 @router.get(
     "/me",
     response_model=UsuarioResponse,
@@ -209,3 +252,54 @@ async def yo(usuario: UsuarioActual) -> UsuarioResponse:
     lo que dice la verdad, y por eso se llama en cada carga de la aplicacion.
     """
     return UsuarioResponse.model_validate(usuario)
+
+
+@router.get(
+    "/empresas",
+    response_model=list[MembresiaEmpresaResponse],
+    tags=["Auth"],
+    summary="Empresas a las que esta cuenta tiene acceso",
+)
+async def mis_empresas(usuario: UsuarioActual, db: Sesion) -> list[MembresiaEmpresaResponse]:
+    """Membresias activas y anuladas, con el rol y los permisos reales.
+
+    Una empresa anulada se lista para que el operador vea POR QUE no puede
+    digitalizar en ella: si desapareciera, el aviso seria el generico "no hay
+    empresa" y pareceria un problema de eleccion. Sus permisos se reducen a
+    `leer`, que es lo unico que el servidor le permite. Eliminadas no se
+    ofrecen: salieron del trabajo, aunque la fila siga en la base.
+    """
+    filas = (
+        await db.execute(
+            select(CompanyModel, UsuarioEmpresaModel.rol)
+            .join(
+                UsuarioEmpresaModel,
+                UsuarioEmpresaModel.company_id == CompanyModel.id,
+            )
+            .where(
+                UsuarioEmpresaModel.user_id == usuario.id,
+                UsuarioEmpresaModel.activo.is_(True),
+                CompanyModel.estado.in_(
+                    (EstadoEmpresa.ACTIVO.value, EstadoEmpresa.INACTIVO.value)
+                ),
+            )
+            .order_by(CompanyModel.name)
+        )
+    ).all()
+
+    return [
+        MembresiaEmpresaResponse(
+            company_id=company.id,
+            name=company.name,
+            tax_id=company.tax_id,
+            rol=rol,
+            estado=company.estado,
+            motivo_baja=company.motivo_baja,
+            permisos=(
+                list(permisos_de_rol(rol))
+                if company.estado == EstadoEmpresa.ACTIVO.value
+                else ["leer"]
+            ),
+        )
+        for company, rol in filas
+    ]

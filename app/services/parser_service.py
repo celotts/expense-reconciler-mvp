@@ -39,7 +39,7 @@ RFC_LABEL_RE = re.compile(
 # names ("TIENDA GENERICA", "LA CASA DE LAS CAJAS") and must not be excluded.
 FIELD_LABEL_RE = re.compile(
     r"^(?:rfc|nit|tax\s*id|fecha|hora|folio|serie|no\.?|factura|subtotal|total"
-    r"|iva|impuesto|importe|monto|art[ií]culos?|concepto|cantidad|descripci[oó]n"
+    r"|iva|impuesto|importe|monto|art[ií]culos?|conceptos?|cantidad|descripci[oó]n"
     r"|tel[eé]fono|tel\.?|direcci[oó]n|domicilio|referencia|metodo\s*de\s*pago)\b",
     re.IGNORECASE,
 )
@@ -49,6 +49,44 @@ FIELD_LABEL_RE = re.compile(
 ISSUER_LABEL_RE = re.compile(
     r"^(?:emisor|proveedor|raz[oó]n\s*social|nombre(?:\s*comercial)?)\s*[:]\s*(.+)$",
     re.IGNORECASE,
+)
+
+# MEDIDO el 2026-11-27 sobre tres CFDI reales de esta maquina. La primera linea
+# del PDF era, por ejemplo:
+#
+#   OPERADORA GASTRONOMICA DEL BAJIO SA DE CV FACTURA ELECTRONICA (CFDI 4.0)
+#
+# El nombre del emisor estaba ahi, pero la linea se descartaba entera por traer
+# "factura electronica", y el parser terminaba eligiendo el encabezado de la
+# tabla de conceptos como proveedor:
+#
+#   ClaveProd Cant Unidad Descripción P. Unitario Importe
+#
+# Como `top_proveedores` del tablero lee `provider_name`, ese encabezado aparecia
+# como "principal proveedor" con $1,148.40. Quitar el SUFIJO no inventa nada:
+# lo que se guarda es el texto impreso antes del tipo de documento.
+BOILERPLATE_SUFIJO_RE = re.compile(
+    r"\s+(?:factura\s+electr[oó]nica|comprobante\s+fiscal(?:\s+digitale?)?|recibo)\b.*$",
+    re.IGNORECASE,
+)
+
+# La fila de encabezados de conceptos es texto del papel, no un comercio. Se
+# descarta por su forma completa, no por una palabra suelta: "IMPORTADORA
+# UNITARIO" si podria ser un nombre real.
+CONCEPTOS_ENCABEZADO_RE = re.compile(
+    r"^\s*clave\s*prod(?:ucto)?\b.*\b(?:cant|unidad|descripci[oó]n|importe|p\.?\s*unitario)\b",
+    re.IGNORECASE,
+)
+
+# Un logo se lee mal, pero no desaparece. MEDIDO en el ticket de Bodega Aurrera
+# de esta maquina: el OCR devolvio `“odegaAurrera AN` (sin la B y sin espacio)
+# y despues una linea de articulo `PANA C`. La heuristica general aceptaba
+# `PANA C` por tener tres mayusculas y guardaba un producto como comercio.
+# La marca se reconoce por lo que el papel imprime, no por posicion: si aparece
+# en las primeras lineas, gana aunque antes haya ruido. No se inventa la sucursal
+# ni se corrige el texto leido; solo se nombra la cadena que el papel sostiene.
+_MARCAS_PROVEEDOR = (
+    (re.compile(r"\bb?odega\s*aurrera\b", re.IGNORECASE), "BODEGA AURRERA"),
 )
 
 
@@ -743,6 +781,32 @@ class TicketExtractionResult(BaseModel):
     # IA: se estaria promediando la IA con un regex que casi nunca falla.
     confidence_source: ConfidenceSource = ConfidenceSource.LLM
 
+    # Campos multi-pais / fiscales (0019). Se propagan de la extraccion/persistencia
+    # sin romper rutas existentes; la normalizacion/autoridad final de algunos
+    # (p.ej. hash_duplicado) se resuelve en servicios de negocio.
+    pais: str | None = None
+    identificacion_fiscal: str | None = None
+    folio: str | None = None
+    metodo_pago: str | None = None
+    link_facturacion: str | None = None
+    hash_duplicado: str | None = None
+
+    # --- Datos fiscales que solo un CFDI puede afirmar (0032) ------------
+    #
+    # Van aqui y no en `schemas/ticket.py`, por la leccion de `ieps_amount`:
+    # esta es la clase que consume el escaner y la persistencia. Un campo que
+    # solo se agrega al schema de la API viaja en la respuesta y se pierde
+    # antes de llegar a la fila.
+    #
+    # `uuid_fiscal` es la prueba de que hay factura. Los otros cuatro son los
+    # datos del catalogo SAT que la decision fiscal necesita citar, y
+    # `metodo_pago_sat` NO es `metodo_pago`: el segundo es texto libre de la
+    # ruta OCR, el primero es PUE/PPD declarado en el XML.
+    uuid_fiscal: str | None = None
+    uso_cfdi: str | None = None
+    metodo_pago_sat: str | None = None
+    forma_pago_sat: str | None = None
+
     @field_validator("raw_text")
     @classmethod
     def _topa_raw_text(cls, v: str) -> str:
@@ -1421,14 +1485,42 @@ def _parse_receipt_text(text: str) -> TicketExtractionResult:
             cleaned = cleaned.replace(",", "")
         return Decimal(cleaned)
 
+    def sin_boilerplate(line: str) -> str:
+        """Solo quita el tipo de documento impreso DESPUES del nombre."""
+        return BOILERPLATE_SUFIJO_RE.sub("", line).strip()
+
+    def proveedor_por_marca(line: str) -> str | None:
+        """Nombre canonico si la linea trae una marca impresa, aunque el OCR la rompa."""
+        legible = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+", " ", line)
+        for patron, canonico in _MARCAS_PROVEEDOR:
+            if patron.search(legible):
+                return canonico
+        return None
+
     def is_provider_candidate(line: str) -> bool:
         """True if a line plausibly names the business that issued the receipt."""
+        # El nombre y "FACTURA ELECTRONICA (CFDI 4.0)" comparten linea en los
+        # CFDI. Se poda el sufijo ANTES de decidir; si la linea entera era
+        # boilerplate, no queda nombre y se descarta igual que antes.
+        line = sin_boilerplate(line)
+        if not line:
+            return False
         # Metadata line ("FECHA: 20/02/2025", "RFC: WAL...", "IVA (16%): ...")
         if FIELD_LABEL_RE.match(line):
             return False
         # Boilerplate document headers, anywhere in the line
         skip_patterns = ["factura electrónica", "factura electronica", "cfdi", "comprobante", "recibo"]
         if any(p in line.lower() for p in skip_patterns):
+            return False
+        # Encabezado de la tabla de conceptos: es texto del papel, no un RFC.
+        if CONCEPTOS_ENCABEZADO_RE.match(line):
+            return False
+        # `PANA C` tiene tres mayusculas y pasaba la regla (A) de abajo. Una
+        # palabra larga seguida de una sola letra es un articulo partido, no una
+        # razon social: no hay comercio mexicano que se llame asi.
+        if re.fullmatch(
+            r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{4,}\s+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", line
+        ):
             return False
         # Too short to be a business name. Cuatro, no cinco: "OXXO" es un
         # minorista real y de los mas frecuentes del pais, y con corte en cinco
@@ -1476,6 +1568,17 @@ def _parse_receipt_text(text: str) -> TicketExtractionResult:
         ]
         return len(palabras) >= 2
 
+    # Las marcas impresas se buscan ANTES que el candidato generico. El logo
+    # puede venir con la B comida (`“odegaAurrera`) y no calificar como nombre,
+    # mientras que un articulo (`PANA C`) si califica por sus mayusculas. Si la
+    # marca gana, el RFC de abajo se sigue leyendo: las dos pasadas no se
+    # confunden.
+    for line in lines[:15]:
+        nombre_de_marca = proveedor_por_marca(line)
+        if nombre_de_marca:
+            provider_name = nombre_de_marca
+            break
+
     # First pass: identify emitter (provider). It is usually the first non-empty
     # line, so the scan starts at i == 0 and stops at the first plausible name.
     for line in lines[:15]:
@@ -1493,11 +1596,11 @@ def _parse_receipt_text(text: str) -> TicketExtractionResult:
         # CFDI layouts label the emitter explicitly: "EMISOR: FARMACIAS DEL SUR"
         issuer_match = ISSUER_LABEL_RE.match(line)
         if issuer_match and is_provider_candidate(issuer_match.group(1)):
-            provider_name = issuer_match.group(1).strip()
+            provider_name = sin_boilerplate(issuer_match.group(1)).strip()
             continue
 
         if is_provider_candidate(line):
-            provider_name = line
+            provider_name = sin_boilerplate(line)
 
     # Second pass: extract amounts and dates
     #

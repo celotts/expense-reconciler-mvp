@@ -2,12 +2,14 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.deps import UsuarioActual
+from app.core.deps import EmpresaVisible, UsuarioActual
+from app.core.permisos import a_rol_de_empresa
+from app.models.usuario_empresa import UsuarioEmpresaModel
 from app.core.time import utcnow
 from app.models.accounting_mapping import AccountingMappingModel
 from app.models.bank_transaction import BankTransactionModel
@@ -25,6 +27,7 @@ from app.schemas.reconciliation import (
     ReconciliationRunResponse,
     ReconciliationUpdate,
 )
+from app.services.auditoria import registrar_auditoria
 from app.services.export_service import (
     export_generic,
     export_to_contpaqi,
@@ -35,31 +38,127 @@ from app.services.reconciliation_service import run_reconciliation
 router = APIRouter(tags=["Reconciliations"])
 
 
+def _con_s_relaciones(consulta):
+    """Las dos relaciones que necesita `ReconciliationResponse` para serializar."""
+    return consulta.options(
+        selectinload(ReconciliationModel.ticket),
+        selectinload(ReconciliationModel.bank_transaction),
+    )
+
+
+async def _conciliacion_en_empresa(
+    db: AsyncSession, reconciliation_id: UUID, empresa: UUID | None
+) -> ReconciliationModel:
+    """Una conciliacion por id, solo si toca la empresa activa.
+
+    La empresa de la fila no es una columna: se deriva del ticket O del
+    movimiento bancario. Un `404` y no un `403` para no confirmar que el id
+    ajeno existe. Sin membresias (`empresa is None`) se conserva el contrato
+    anterior, igual que en tickets y banco.
+    """
+    consulta = _con_s_relaciones(
+        select(ReconciliationModel)
+        .outerjoin(ReconciliationModel.ticket)
+        .outerjoin(ReconciliationModel.bank_transaction)
+    ).where(ReconciliationModel.id == reconciliation_id)
+    if empresa is not None:
+        consulta = consulta.where(
+            or_(
+                TicketModel.company_id == empresa,
+                BankTransactionModel.company_id == empresa,
+            )
+        )
+    conciliacion = (await db.execute(consulta)).scalar_one_or_none()
+    if conciliacion is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="La conciliación no existe",
+        )
+    return conciliacion
+
+
+async def _mapeo_en_empresa(
+    db: AsyncSession, mapping_id: UUID, empresa: UUID | None
+) -> AccountingMappingModel:
+    """Un mapeo contable por id, solo si es de la empresa activa."""
+    consulta = select(AccountingMappingModel).where(
+        AccountingMappingModel.id == mapping_id
+    )
+    if empresa is not None:
+        consulta = consulta.where(AccountingMappingModel.company_id == empresa)
+    mapeo = (await db.execute(consulta)).scalar_one_or_none()
+    if mapeo is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No existe el mapeo contable",
+        )
+    return mapeo
+
+
 @router.post("/run", response_model=ReconciliationRunResponse)
 async def run_reconciliation_engine(
     request: ReconciliationRunRequest,
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db)
 ) -> ReconciliationRunResponse:
     """Run the automatic reconciliation engine."""
-    return await run_reconciliation(db, request)
+    response = await run_reconciliation(db, request, empresa_esperada=empresa)
+    await registrar_auditoria(
+        accion="ejecutar_conciliacion",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        detalles={
+            "descripcion": f"Ejecutó conciliación para empresa {request.company_id}",
+            "company_id": str(request.company_id),
+            "total_tickets": response.total_tickets,
+            "total_bank_transactions": response.total_bank_transactions,
+            "perfect_matches": response.perfect_matches,
+            "manual_review": response.manual_review,
+            "discrepancies": response.discrepancies,
+            "unmatched_tickets": response.unmatched_tickets,
+            "unmatched_bank_transactions": response.unmatched_bank_transactions,
+        },
+        db=db,
+    )
+    await db.commit()
+    return response
 
 
 @router.get("/", response_model=list[ReconciliationResponse])
 async def list_reconciliations(
+    empresa: EmpresaVisible,
     company_id: UUID | None = None,
     match_status: str | None = None,
     skip: int = 0,
     limit: int = 100,
     db: AsyncSession = Depends(get_db),
 ) -> list[ReconciliationModel]:
-    """List reconciliations with optional filters."""
+    """List reconciliations with optional filters.
+
+    Con membresia la empresa activa manda; sin ella se respeta el filtro antiguo.
+    """
+    company_id = empresa or company_id
     query = select(ReconciliationModel).options(
         selectinload(ReconciliationModel.ticket),
         selectinload(ReconciliationModel.bank_transaction)
     )
-    
+
     if company_id:
-        query = query.join(TicketModel).where(TicketModel.company_id == company_id)
+        # La empresa de una conciliacion se deriva del ticket O del movimiento:
+        # exigir el ticket la dejaria fuera de su propia lista cuando alguien
+        # emparejo solo un cargo bancario. `or_` con dos `outerjoin` la mantiene.
+        query = (
+            query.outerjoin(ReconciliationModel.ticket)
+            .outerjoin(ReconciliationModel.bank_transaction)
+            .where(
+                or_(
+                    TicketModel.company_id == company_id,
+                    BankTransactionModel.company_id == company_id,
+                )
+            )
+        )
     if match_status:
         query = query.where(ReconciliationModel.match_status == match_status)
     
@@ -72,14 +171,19 @@ async def list_reconciliations(
 
 @router.post("/", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED)
 async def create_reconciliation(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     reconciliation_in: ReconciliationCreate,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> ReconciliationModel:
     """Create a manual reconciliation link."""
     if reconciliation_in.ticket_id:
-        ticket_result = await db.execute(
-            select(TicketModel).where(TicketModel.id == reconciliation_in.ticket_id)
+        consulta = select(TicketModel).where(
+            TicketModel.id == reconciliation_in.ticket_id
         )
+        if empresa is not None:
+            consulta = consulta.where(TicketModel.company_id == empresa)
+        ticket_result = await db.execute(consulta)
         if not ticket_result.scalar_one_or_none():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -87,9 +191,12 @@ async def create_reconciliation(
             )
     
     if reconciliation_in.bank_transaction_id:
-        bank_result = await db.execute(
-            select(BankTransactionModel).where(BankTransactionModel.id == reconciliation_in.bank_transaction_id)
+        consulta = select(BankTransactionModel).where(
+            BankTransactionModel.id == reconciliation_in.bank_transaction_id
         )
+        if empresa is not None:
+            consulta = consulta.where(BankTransactionModel.company_id == empresa)
+        bank_result = await db.execute(consulta)
         bank_tx = bank_result.scalar_one_or_none()
         if not bank_tx:
             raise HTTPException(
@@ -105,6 +212,23 @@ async def create_reconciliation(
     
     reconciliation = ReconciliationModel(**reconciliation_in.model_dump())
     db.add(reconciliation)
+    await db.flush()
+    await registrar_auditoria(
+        accion="crear_conciliacion_manual",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        registro_afectado=str(reconciliation.id),
+        detalles={
+            "descripcion": "Creó conciliación manual",
+            "company_id": str(empresa) if empresa else None,
+            "reconciliation_id": str(reconciliation.id),
+            "ticket_id": str(reconciliation.ticket_id) if reconciliation.ticket_id else None,
+            "bank_transaction_id": str(reconciliation.bank_transaction_id) if reconciliation.bank_transaction_id else None,
+            "match_status": reconciliation.match_status,
+        },
+        db=db,
+    )
     await db.commit()
     await db.refresh(reconciliation)
     
@@ -122,19 +246,15 @@ async def create_reconciliation(
 
 @router.delete("/{reconciliation_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_reconciliation(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     reconciliation_id: UUID,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete a reconciliation and mark bank transaction as unreconciled."""
-    result = await db.execute(
-        select(ReconciliationModel).where(ReconciliationModel.id == reconciliation_id)
+    reconciliation = await _conciliacion_en_empresa(
+        db, reconciliation_id, empresa
     )
-    reconciliation = result.scalar_one_or_none()
-    if not reconciliation:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="La conciliación no existe"
-        )
 
     # Check if bank_transaction_id exists and retrieve the associated transaction
     # Using isinstance() to avoid "Invalid conditional operand" warning from Pylance/SQLAlchemy
@@ -149,13 +269,30 @@ async def delete_reconciliation(
         bank_tx = bank_result.scalar_one_or_none()
         if bank_tx:
             bank_tx.is_reconciled = False
-    
+    await registrar_auditoria(
+        accion="eliminar_conciliacion",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        registro_afectado=str(reconciliation.id),
+        detalles={
+            "descripcion": "Eliminó conciliación",
+            "company_id": str(empresa) if empresa else None,
+            "reconciliation_id": str(reconciliation.id),
+            "ticket_id": str(reconciliation.ticket_id) if reconciliation.ticket_id else None,
+            "bank_transaction_id": str(reconciliation.bank_transaction_id) if reconciliation.bank_transaction_id else None,
+            "match_status": reconciliation.match_status,
+        },
+        db=db,
+    )
     await db.delete(reconciliation)
     await db.commit()
 
 
 @router.get("/export/excel", response_class=Response)
 async def export_reconciliations_excel(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     company_id: UUID = Query(...),
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
@@ -163,7 +300,25 @@ async def export_reconciliations_excel(
     db: AsyncSession = Depends(get_db)
 ) -> Response:
     """Export reconciliations to standard Excel format."""
-    content = await export_to_excel(db, company_id, date_from, date_to, only_reconciled)
+    content = await export_to_excel(
+        db, company_id, date_from, date_to, only_reconciled, empresa_esperada=empresa
+    )
+    await registrar_auditoria(
+        accion="exportar_conciliacion_excel",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        detalles={
+            "descripcion": "Exportó conciliaciones a Excel",
+            "company_id": str(company_id),
+            "date_from": str(date_from) if date_from else None,
+            "date_to": str(date_to) if date_to else None,
+            "only_reconciled": only_reconciled,
+            "bytes": len(content),
+        },
+        db=db,
+    )
+    await db.commit()
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -173,6 +328,8 @@ async def export_reconciliations_excel(
 
 @router.get("/export/contpaqi", response_class=Response)
 async def export_reconciliations_contpaqi(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     company_id: UUID = Query(...),
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
@@ -181,7 +338,26 @@ async def export_reconciliations_contpaqi(
     db: AsyncSession = Depends(get_db)
 ) -> Response:
     """Export reconciliations to CONTPAQI format."""
-    content = await export_to_contpaqi(db, company_id, date_from, date_to, only_reconciled, mapping_id)
+    content = await export_to_contpaqi(
+        db, company_id, date_from, date_to, only_reconciled, mapping_id, empresa_esperada=empresa
+    )
+    await registrar_auditoria(
+        accion="exportar_conciliacion_contpaqi",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        detalles={
+            "descripcion": "Exportó conciliaciones a CONTPAQI",
+            "company_id": str(company_id),
+            "date_from": str(date_from) if date_from else None,
+            "date_to": str(date_to) if date_to else None,
+            "only_reconciled": only_reconciled,
+            "mapping_id": str(mapping_id) if mapping_id else None,
+            "bytes": len(content),
+        },
+        db=db,
+    )
+    await db.commit()
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -191,6 +367,8 @@ async def export_reconciliations_contpaqi(
 
 @router.get("/export/generic", response_class=Response)
 async def export_reconciliations_generic(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     company_id: UUID = Query(...),
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
@@ -202,7 +380,26 @@ async def export_reconciliations_generic(
     column_list = None
     if columns:
         column_list = [c.strip() for c in columns.split(",")]
-    content = await export_generic(db, company_id, date_from, date_to, only_reconciled, columns=column_list)
+    content = await export_generic(
+        db, company_id, date_from, date_to, only_reconciled, columns=column_list, empresa_esperada=empresa
+    )
+    await registrar_auditoria(
+        accion="exportar_conciliacion_generica",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        detalles={
+            "descripcion": "Exportó conciliaciones en formato genérico",
+            "company_id": str(company_id),
+            "date_from": str(date_from) if date_from else None,
+            "date_to": str(date_to) if date_to else None,
+            "only_reconciled": only_reconciled,
+            "columnas": column_list,
+            "bytes": len(content),
+        },
+        db=db,
+    )
+    await db.commit()
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -212,12 +409,34 @@ async def export_reconciliations_generic(
 
 @router.post("/mappings", response_model=AccountingMappingResponse, status_code=status.HTTP_201_CREATED)
 async def create_accounting_mapping(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     mapping_in: AccountingMappingCreate,
     db: AsyncSession = Depends(get_db)
 ) -> AccountingMappingModel:
     """Create an accounting mapping template."""
+    if empresa is not None and mapping_in.company_id != empresa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="La empresa del mapeo no coincide con la empresa activa",
+        )
     mapping = AccountingMappingModel(**mapping_in.model_dump())
     db.add(mapping)
+    await db.flush()
+    await registrar_auditoria(
+        accion="crear_mapeo_contable",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        registro_afectado=str(mapping.id),
+        detalles={
+            "descripcion": f"Creó mapeo contable {mapping.software_name}",
+            "company_id": str(mapping.company_id),
+            "mapping_id": str(mapping.id),
+            "software_name": mapping.software_name,
+        },
+        db=db,
+    )
     await db.commit()
     await db.refresh(mapping)
     return mapping
@@ -225,9 +444,12 @@ async def create_accounting_mapping(
 
 @router.get("/mappings", response_model=list[AccountingMappingResponse])
 async def list_accounting_mappings(
-    company_id: UUID | None = None, db: AsyncSession = Depends(get_db)
+    empresa: EmpresaVisible,
+    company_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
 ) -> list[AccountingMappingModel]:
     """List accounting mappings."""
+    company_id = empresa or company_id
     query = select(AccountingMappingModel)
     if company_id:
         query = query.where(AccountingMappingModel.company_id == company_id)
@@ -237,22 +459,18 @@ async def list_accounting_mappings(
 
 @router.get("/mappings/{mapping_id}", response_model=AccountingMappingResponse)
 async def get_accounting_mapping(
+    empresa: EmpresaVisible,
     mapping_id: UUID,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> AccountingMappingModel:
     """Get an accounting mapping by ID."""
-    result = await db.execute(select(AccountingMappingModel).where(AccountingMappingModel.id == mapping_id))
-    mapping = result.scalar_one_or_none()
-    if not mapping:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No existe el mapeo contable"
-        )
-    return mapping
+    return await _mapeo_en_empresa(db, mapping_id, empresa)
 
 
 @router.patch("/mappings/{mapping_id}", response_model=AccountingMappingResponse)
 async def update_accounting_mapping(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     mapping_id: UUID,
     mapping_in: AccountingMappingUpdate,
     db: AsyncSession = Depends(get_db)
@@ -263,23 +481,33 @@ async def update_accounting_mapping(
     `software_name` borraria `column_mappings`, que es el cuerpo del mapeo. El
     200 llegaria igual y el export CONTPAQI dejaria de encontrar las columnas.
     """
-    result = await db.execute(select(AccountingMappingModel).where(AccountingMappingModel.id == mapping_id))
-    mapping = result.scalar_one_or_none()
-    if not mapping:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No existe el mapeo contable"
-        )
+    mapping = await _mapeo_en_empresa(db, mapping_id, empresa)
 
     cambios = mapping_in.model_dump(exclude_unset=True)
     if not cambios:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="No mandaste ningún campo que se pueda cambiar",
         )
-
+    antes = {campo: getattr(mapping, campo) for campo in cambios}
     for campo, valor in cambios.items():
         setattr(mapping, campo, valor)
+    await registrar_auditoria(
+        accion="actualizar_mapeo_contable",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        registro_afectado=str(mapping.id),
+        detalles={
+            "descripcion": f"Actualizó mapeo contable {mapping.software_name}",
+            "company_id": str(mapping.company_id),
+            "mapping_id": str(mapping.id),
+            "campos_modificados": list(cambios.keys()),
+            "antes": antes,
+            "despues": cambios,
+        },
+        db=db,
+    )
     await db.commit()
     await db.refresh(mapping)
     return mapping
@@ -287,8 +515,10 @@ async def update_accounting_mapping(
 
 @router.delete("/mappings/{mapping_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_accounting_mapping(
+    empresa: EmpresaVisible,
+    usuario: UsuarioActual,
     mapping_id: UUID,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     """Borra un mapeo.
 
@@ -303,13 +533,21 @@ async def delete_accounting_mapping(
     movimientos y las conciliaciones no lo referencian. Por eso esto no toca el
     historico contable y por eso es seguro.
     """
-    result = await db.execute(select(AccountingMappingModel).where(AccountingMappingModel.id == mapping_id))
-    mapping = result.scalar_one_or_none()
-    if not mapping:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No existe el mapeo contable"
-        )
+    mapping = await _mapeo_en_empresa(db, mapping_id, empresa)
+    await registrar_auditoria(
+        accion="eliminar_mapeo_contable",
+        modulo="reconciliations",
+        usuario_id=str(usuario.id),
+        rol=await _rol_de_empresa(db, usuario.id, empresa or request.company_id),
+        registro_afectado=str(mapping.id),
+        detalles={
+            "descripcion": f"Eliminó mapeo contable {mapping.software_name}",
+            "company_id": str(mapping.company_id),
+            "mapping_id": str(mapping.id),
+            "software_name": mapping.software_name,
+        },
+        db=db,
+    )
     await db.delete(mapping)
     await db.commit()
 
@@ -320,9 +558,11 @@ async def delete_accounting_mapping(
     summary="Corrige a mano el veredicto que puso el motor",
 )
 async def update_reconciliation(
+    empresa: EmpresaVisible,
     reconciliation_id: UUID,
     reconciliacion_in: ReconciliationUpdate,
     usuario: UsuarioActual,
+    rol: RolEnEmpresa,
     db: AsyncSession = Depends(get_db),
 ) -> ReconciliationModel:
     """Una persona corrige el `match_status` que produjo el motor.
@@ -355,19 +595,9 @@ async def update_reconciliation(
     esta conciliado, que es la contradiccion que `delete_reconciliation` si
     resuelve.
     """
-    result = await db.execute(
-        select(ReconciliationModel)
-        .options(
-            selectinload(ReconciliationModel.ticket),
-            selectinload(ReconciliationModel.bank_transaction),
-        )
-        .where(ReconciliationModel.id == reconciliation_id)
+    conciliacion = await _conciliacion_en_empresa(
+        db, reconciliation_id, empresa
     )
-    conciliacion = result.scalar_one_or_none()
-    if not conciliacion:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="La conciliación no existe"
-        )
 
     # Idempotente a proposito: si el estado ya era ese, no se lanza un 409. Un
     # cliente que reintenta tras un timeout no debe recibir un error por algo que
@@ -417,22 +647,9 @@ async def update_reconciliation(
 # Al anadir una ruta literal nueva, declarala ANTES de esta.
 @router.get("/{reconciliation_id}", response_model=ReconciliationResponse)
 async def get_reconciliation(
+    empresa: EmpresaVisible,
     reconciliation_id: UUID,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ) -> ReconciliationModel:
     """Get a reconciliation by ID."""
-    result = await db.execute(
-        select(ReconciliationModel)
-        .options(
-            selectinload(ReconciliationModel.ticket),
-            selectinload(ReconciliationModel.bank_transaction)
-        )
-        .where(ReconciliationModel.id == reconciliation_id)
-    )
-    reconciliation = result.scalar_one_or_none()
-    if not reconciliation:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="La conciliación no existe"
-        )
-    return reconciliation
+    return await _conciliacion_en_empresa(db, reconciliation_id, empresa)

@@ -11,6 +11,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -21,13 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.archivo_real import media_type_real, resolver_tipo
 from app.core.database import get_db
-from app.core.deps import UsuarioActual
+from app.core.deps import EmpresaVisible, UsuarioActual
 from app.core.enums import (
     ConfidenceSource,
     ExtractionStatus,
     SourceType,
     SpotCheckStatus,
 )
+from app.core.orden import OrdenInvalido, expresion_de_orden
 from app.core.subida import leer_ticket
 from app.core.time import dias_desde, utcnow
 from app.models.company import CompanyModel
@@ -53,6 +55,7 @@ from app.schemas.ticket import (
     TicketReviewRequest,
     TicketUpdate,
 )
+from app.services import tipos_gasto_service as tipos_gasto_svc
 from app.services import vista_previa
 from app.services.accuracy_service import (
     NIVEL_CONFIANZA,
@@ -65,6 +68,7 @@ from app.services.ai_extractor import ai_extractor
 from app.services.auditoria import registrar_auditoria
 from app.services.capture import ExtractionUnavailable, capture_ticket
 from app.services.confidence_gate import gate_manual_ticket
+from app.services.duplicados_service import calcular_hash_del_ticket
 from app.services.document_service import (
     documento_de_ticket,
     documentos_del_ticket,
@@ -84,6 +88,26 @@ router = APIRouter(tags=["Tickets"])
 # No es un 400: el documento es valido y se procesa igual, pero el log deja
 # constancia de quien esta etiquetando mal sus subidas.
 logger = logging.getLogger(__name__)
+
+
+async def _ticket_en_empresa(
+    db: AsyncSession, ticket_id: UUID, empresa: UUID | None
+) -> TicketModel:
+    """Un ticket por id, SOLO si pertenece a la empresa en que opera el token.
+
+    El `404` y no `403`: un ticket ajeno no existe para esta empresa, y decir
+    "no tienes permiso" confirmaria que el id adivinado es real. Cuentas legacy
+    sin membresias (`empresa is None`) conservan el comportamiento anterior.
+    """
+    consulta = select(TicketModel).where(TicketModel.id == ticket_id)
+    if empresa is not None:
+        consulta = consulta.where(TicketModel.company_id == empresa)
+    ticket = (await db.execute(consulta)).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
+        )
+    return ticket
 
 
 async def _extract_from_upload(
@@ -217,7 +241,10 @@ def _tipo_real_del_archivo(contenido: bytes, declarado: str | None) -> str:
 
 @router.post("/", response_model=TicketResponse, status_code=status.HTTP_201_CREATED)
 async def create_ticket(
-    ticket_in: TicketCreate, usuario: UsuarioActual, db: AsyncSession = Depends(get_db)
+    ticket_in: TicketCreate,
+    request: Request,
+    usuario: UsuarioActual,
+    db: AsyncSession = Depends(get_db),
 ) -> TicketModel:
     """Create a new ticket manually.
 
@@ -233,6 +260,24 @@ async def create_ticket(
             status_code=status.HTTP_404_NOT_FOUND, detail="La empresa no existe"
         )
 
+    # La cuenta llega como ID, no como texto: si el texto mandado por un cliente
+    # viejo dijera otra cosa, gana la fila del catalogo. Y se busca DENTRO de la
+    # empresa, para que un ID ajeno no acabe en el cierre de esta.
+    datos = ticket_in.model_dump()
+    tipo_id = datos.pop("tipo_gasto_id", None)
+    if tipo_id is not None:
+        tipo = await tipos_gasto_svc.obtener(db, ticket_in.company_id, tipo_id)
+        if tipo is None or not tipo.activo:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="La cuenta de gasto no existe o está dada de baja en esta empresa",
+            )
+        datos["tipo_gasto_id"] = tipo.id
+        # La etiqueta copiada es la CLAVE, igual que la escribe el servicio de
+        # clasificacion por lote: dos caminos distintos no pueden dejar dos
+        # textos distintos para la misma cuenta.
+        datos["category"] = tipo.clave
+
     decision = gate_manual_ticket(
         provider_name=ticket_in.provider_name,
         total_amount=ticket_in.total_amount,
@@ -242,17 +287,20 @@ async def create_ticket(
     )
     if not decision.validation.ok:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Datos inválidos: {decision.validation.as_text()}",
         )
 
     ticket = TicketModel(
-        **ticket_in.model_dump(),
+        **datos,
         extraction_status=decision.status.value,
         confidence_source=decision.confidence_source.value,
         confidence=decision.persisted_confidence,
         source_type=SourceType.MANUAL.value,
     )
+    # Misma huella para captura manual y extraccion: si una se calcula y la
+    # otra no, el aviso de duplicado depende de como entro el comprobante.
+    ticket.hash_duplicado = calcular_hash_del_ticket(ticket)
     db.add(ticket)
     await db.commit()
     await db.refresh(ticket)
@@ -276,8 +324,13 @@ async def create_ticket(
         detalles={
             "provider_name": ticket.provider_name,
             "total_amount": str(ticket.total_amount),
+            "expense_date": str(ticket.expense_date) if ticket.expense_date else None,
+            "provider_tax_id": ticket.provider_tax_id,
         },
         rol=usuario.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
     )
 
     return ticket
@@ -479,14 +532,18 @@ async def _persist_extracted(
 
 @router.get("/", response_model=list[TicketResponse])
 async def list_tickets(
+    response: Response,
+    empresa: EmpresaVisible,
     company_id: UUID | None = None,
     extraction_status: str | None = None,
     only_open: bool = False,
     sin_categoria: bool = False,
     con_categoria: bool = False,
     categoria: str | None = None,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    ordenar_por: str | None = Query(None, description="Columna permitida para ORDER BY"),
+    direccion: str = Query("asc", pattern="^(asc|desc)$"),
     db: AsyncSession = Depends(get_db),
 ) -> list[TicketModel]:
     """List tickets with optional company filter and review-state filter.
@@ -497,7 +554,13 @@ async def list_tickets(
     `categoria` manda sobre los otros dos (es el mas especifico), y si vienen
     `sin_categoria` y `con_categoria` a la vez se anulan, porque no hay conjunto
     que cumpla las dos, y devolver vacio seria un fallo silencioso.
+
+    La empresa activa manda sobre el filtro del cliente: si el token tiene
+    membresias, `empresa` no es None y ningun `company_id` suelto puede ampliar
+    la lista. Si no las tiene (cuentas anteriores a `0022`), se respeta el filtro
+    de siempre por compatibilidad.
     """
+    company_id = empresa or company_id
     query = select(TicketModel)
     if company_id:
         query = query.where(TicketModel.company_id == company_id)
@@ -539,13 +602,41 @@ async def list_tickets(
             )
         )
 
-    query = query.offset(skip).limit(limit).order_by(TicketModel.expense_date.desc())
+    # El total se cuenta SOBRE LA MISMA consulta filtrada, antes de paginar. Si
+    # se contara con un `select(count())` separado, cada vez que se anadiera un
+    # filtro habria que acordarse de anadirlo en los dos sitios; cuando uno se
+    # olvida, la tabla dice "3 de 200" pero solo hay 3, o peor, dice "1 de 1"
+    # mientras quedan 197 tickets fuera de alcance. La subquery no puede
+    # desincronizarse: es la misma clausula WHERE.
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    response.headers["X-Total-Count"] = str(total or 0)
+
+    # Orden explicitamente antes de paginar. Si no hay orden pedido se mantiene
+    # el criterio de siempre: la fecha del comprobante mas reciente primero.
+    try:
+        expresion = expresion_de_orden(
+            {
+                "expense_date": TicketModel.expense_date,
+                "provider_name": TicketModel.provider_name,
+                "total_amount": TicketModel.total_amount,
+                "category": TicketModel.category,
+                "created_at": TicketModel.created_at,
+            },
+            ordenar_por,
+            direccion,
+        )
+    except OrdenInvalido as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    query = query.order_by(
+        expresion if expresion is not None else TicketModel.expense_date.desc()
+    ).offset(skip).limit(limit)
     result = await db.execute(query)
     return list(result.scalars().all())
 
 
 @router.get("/review-queue", response_model=TicketReviewQueueResponse)
 async def get_review_queue(
+    empresa: EmpresaVisible,
     company_id: UUID | None = None,
     status: str | None = None,
     limit: int = 100,
@@ -564,7 +655,12 @@ async def get_review_queue(
     Asi el badge del encabezado no salta de 40 a 3 al filtrar, y el usuario ve
     de entrada quantos hay de cada tipo. El filtro es para trabajar, no para
     perder de vista el tamano de la cola.
+
+    Los conteos son globales DENTRO de la empresa activa: antes un token podia
+    pedir `?company_id=B` y ver la cola ajena. Con membresia, la empresa del
+    token gana sobre el parametro del cliente.
     """
+    company_id = empresa or company_id
     base = select(TicketModel)
     if company_id:
         base = base.where(TicketModel.company_id == company_id)
@@ -637,7 +733,9 @@ async def get_review_queue(
 
 @router.patch("/categoria", response_model=ClasificarLoteResponse)
 async def clasificar_lote(
+    empresa: EmpresaVisible,
     datos: ClasificarLoteRequest,
+    request: Request,
     usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db),
 ) -> ClasificarLoteResponse:
@@ -661,9 +759,13 @@ async def clasificar_lote(
     """
     ids = list(dict.fromkeys(datos.ticket_ids))  # sin repetidos, y conservando orden
 
+    actualizacion = update(TicketModel).where(TicketModel.id.in_(ids))
+    if empresa is not None:
+        # Un lote con un id ajeno NO clasifica parte de los tickets: con el
+        # `WHERE` de empresa, los ajenos simplemente no cuentan como actualizados.
+        actualizacion = actualizacion.where(TicketModel.company_id == empresa)
     resultado = await db.execute(
-        update(TicketModel)
-        .where(TicketModel.id.in_(ids))
+        actualizacion
         .values(category=datos.category)
         # `synchronize_session=False` porque no hay objetos de ticket cargados en
         # la sesion: sin esto SQLAlchemy intenta refrescarlos uno por uno y con
@@ -678,11 +780,30 @@ async def clasificar_lote(
     # cifra que esta respuesta reporta.
     actualizados = cast(CursorResult[Any], resultado).rowcount
 
+    # Un solo `UPDATE` toca muchos tickets: el rastro guarda los ids, no un
+    # `registro_afectado` unico, y la categoria (None = desclasifica).
+    await registrar_auditoria(
+        accion="clasificar",
+        modulo="tickets",
+        usuario_id=str(usuario.id),
+        detalles={
+            "ticket_ids": [str(tid) for tid in ids],
+            "category": datos.category,
+            "actualizados": actualizados,
+            "pedidos": len(ids),
+        },
+        rol=usuario.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )
+
     return ClasificarLoteResponse(actualizados=actualizados, pedidos=len(ids))
 
 
 @router.patch("/{ticket_id}/review", response_model=TicketResponse)
 async def review_ticket(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     review_in: TicketReviewRequest,
     usuario: UsuarioActual,
@@ -694,12 +815,7 @@ async def review_ticket(
     siguen rotos, no se aprueba: la revision es una opinion, los checks son
     una ley.
     """
-    result = await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ticket = result.scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     # Correcciones aplicadas durante la revision.
     corrections = review_in.model_dump(
@@ -779,7 +895,7 @@ async def review_ticket(
         )
         if not decision.validation.ok:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"No se puede aprobar: {decision.validation.as_text()}. "
                     "Corrige los datos e intenta de nuevo."
@@ -862,6 +978,10 @@ async def review_ticket(
         detalles={
             "provider_name": ticket.provider_name,
             "total_amount": str(ticket.total_amount),
+            "expense_date": str(ticket.expense_date) if ticket.expense_date else None,
+            "provider_tax_id": ticket.provider_tax_id,
+            "correcciones": {k: str(v) for k, v in corrections.items() if v is not None},
+            "hubo_correccion": hubo_correccion,
         },
         rol=usuario.perfil,
     )
@@ -897,6 +1017,7 @@ def _campos_incorrectos_de(row: TicketModel) -> list[str]:
 
 @router.get("/spot-check", response_model=SpotCheckQueueResponse)
 async def get_spot_check_queue(
+    empresa: EmpresaVisible,
     db: AsyncSession = Depends(get_db),
     company_id: UUID | None = None,
     status_filter: str | None = Query(
@@ -940,7 +1061,11 @@ async def get_spot_check_queue(
     Asi el encabezado no salta de 200 a 3 al filtrar, y se ve de entrada
     cuantos hay de cada clase. El filtro es para trabajar, no para perder de
     vista el tamano de la cola.
+
+    Como en la cola de revision, los conteos globales son globales DENTRO de la
+    empresa activa: la muestra ajena no la ve quien opera aqui.
     """
+    company_id = empresa or company_id
     base = select(TicketModel)
     if company_id is not None:
         base = base.where(TicketModel.company_id == company_id)
@@ -1021,8 +1146,10 @@ async def get_spot_check_queue(
 
 @router.patch("/{ticket_id}/spot-check", response_model=SpotCheckItemResponse)
 async def registrar_veredicto(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     payload: SpotCheckRequest,
+    request: Request,
     usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db),
 ) -> SpotCheckItemResponse:
@@ -1034,11 +1161,7 @@ async def registrar_veredicto(
     mide algo. Un ticket en la cola no se puede "dar por correcto": su estado
     ya lo decidio el gate.
     """
-    row = (
-        await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ).scalar_one_or_none()
-    if row is None:
-        raise HTTPException(status_code=404, detail="El ticket no existe")
+    row = await _ticket_en_empresa(db, ticket_id, empresa)
 
     extraction_status = row.extraction_status
     if extraction_status != ExtractionStatus.AUTO_APROBADO.value:
@@ -1078,6 +1201,27 @@ async def registrar_veredicto(
     await db.commit()
     await db.refresh(row)
 
+    # El veredicto es la evidencia de exactitud: sin esta fila, el reporte
+    # promedia veredictos sin dueno.
+    await registrar_auditoria(
+        accion="veredicto",
+        modulo="tickets",
+        usuario_id=str(usuario.id),
+        registro_afectado=str(row.id),
+        detalles={
+            "veredicto": row.spot_check_status,
+            "campos_incorrectos": list(payload.campos_incorrectos),
+            "provider_name": row.provider_name,
+            "total_amount": str(row.total_amount),
+            "expense_date": str(row.expense_date) if row.expense_date else None,
+            "provider_tax_id": row.provider_tax_id,
+        },
+        rol=usuario.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )
+
     return SpotCheckItemResponse(
         ticket=TicketResponse.model_validate(row),
         spot_check_status=row.spot_check_status,
@@ -1089,6 +1233,7 @@ async def registrar_veredicto(
 
 @router.get("/accuracy", response_model=ReporteExactitudResponse)
 async def get_reporte_exactitud(
+    empresa: EmpresaVisible,
     db: AsyncSession = Depends(get_db),
     company_id: UUID | None = None,
 ) -> ReporteExactitudResponse:
@@ -1103,7 +1248,11 @@ async def get_reporte_exactitud(
     Y nunca promedia entre metodos de lectura. Un ticket leido con regex y uno
     leido con un modelo se reportan por separado, porque mezclarlos sube el
     promedio con el metodo que casi no falla y esconde al que falla.
+
+    La evidencia es SOLO la de la empresa activa: un `?company_id` suelto no
+    puede prestar la exactitud medida en otra empresa.
     """
+    company_id = empresa or company_id
     condiciones = (
         [TicketModel.company_id == company_id] if company_id is not None else []
     )
@@ -1297,6 +1446,7 @@ def _explicacion_global(por_origen: list[ExactitudPorOrigenResponse]) -> str:
 
 @router.get("/{ticket_id}/documento", response_class=Response)
 async def get_documento(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     _: UsuarioActual,
     db: AsyncSession = Depends(get_db),
@@ -1323,13 +1473,7 @@ async def get_documento(
     # El ticket primero. Sin el, el `404` seria indistinguible del "no hay
     # documento", y quien llama no podria saber si se equivoco en el id o si el
     # ticket es de captura manual.
-    ticket = (
-        await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ).scalar_one_or_none()
-    if ticket is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     documento = await documento_de_ticket(db, ticket_id)
     if documento is None:
@@ -1376,6 +1520,7 @@ async def get_documento(
 
 @router.get("/{ticket_id}/documento/vista-previa", response_class=Response)
 async def get_vista_previa(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     _: UsuarioActual,
     db: AsyncSession = Depends(get_db),
@@ -1411,13 +1556,7 @@ async def get_vista_previa(
     hay vista previa", nunca "no hay comprobante"; esas dos cosas piden acciones
     distintas y confundirlas hace que el revisor busque un archivo que si existe.
     """
-    ticket = (
-        await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ).scalar_one_or_none()
-    if ticket is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     documento = await documento_de_ticket(db, ticket_id)
     if documento is None:
@@ -1468,6 +1607,7 @@ async def get_vista_previa(
     summary="Historial de versiones del comprobante",
 )
 async def listar_documentos(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db),
@@ -1484,13 +1624,7 @@ async def listar_documentos(
     dice quien lo cambio y por que, y el hash de cada version permite verificar
     los bytes que quedaron.
     """
-    existe = (
-        await db.execute(select(TicketModel.id).where(TicketModel.id == ticket_id))
-    ).scalar_one_or_none()
-    if existe is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    await _ticket_en_empresa(db, ticket_id, empresa)
 
     documentos = await documentos_del_ticket(db, ticket_id)
     return [
@@ -1514,6 +1648,7 @@ async def listar_documentos(
 
 @router.put("/{ticket_id}/documento", response_model=TicketResponse)
 async def put_documento(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     # `usuario` va antes que `file` porque en Python un parametro sin default no
     # puede ir despues de uno que lo tiene, y `File(...)` cuenta como default.
@@ -1559,13 +1694,7 @@ async def put_documento(
     hay exactamente uno vigente: es un cambio de papel, no un agregado. El
     historial se consulta en `GET /tickets/{id}/documentos`.
     """
-    ticket = (
-        await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ).scalar_one_or_none()
-    if ticket is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     # El mismo lector con el mismo tope que la subida original. No se reusa la
     # constante aqui: si el tope de la subida subiera y este no, la diferencia
@@ -1599,7 +1728,7 @@ async def put_documento(
                 ),
             )
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
                 "No se pudo guardar el documento. El ticket sigue como estaba, "
                 "con los datos que ya tenia."
@@ -1632,6 +1761,8 @@ async def put_documento(
         detalles={
             "provider_name": ticket.provider_name,
             "total_amount": str(ticket.total_amount),
+            "expense_date": str(ticket.expense_date) if ticket.expense_date else None,
+            "provider_tax_id": ticket.provider_tax_id,
         },
         rol=usuario.perfil,
     )
@@ -1659,39 +1790,48 @@ def _nombre_seguro(nombre: str | None) -> str:
 
 @router.get("/{ticket_id}", response_model=TicketResponse)
 async def get_ticket(
-    ticket_id: UUID, db: AsyncSession = Depends(get_db)
+    empresa: EmpresaVisible,
+    ticket_id: UUID,
+    db: AsyncSession = Depends(get_db),
 ) -> TicketModel:
     """Get a ticket by ID."""
-    result = await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ticket = result.scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
-    return ticket
+    return await _ticket_en_empresa(db, ticket_id, empresa)
 
 
 @router.patch("/{ticket_id}", response_model=TicketResponse)
 async def update_ticket(
+    empresa: EmpresaVisible,
     ticket_id: UUID,
     ticket_in: TicketUpdate,
     usuario: UsuarioActual,
     db: AsyncSession = Depends(get_db),
 ) -> TicketModel:
     """Update a ticket."""
-    result = await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ticket = result.scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
 
     update_data = ticket_in.model_dump(exclude_unset=True)
+    # La cuenta se resuelve antes de escribir nada. Mandar `null` desclasifica y
+    # limpia la etiqueta; mandar un ID ajeno o dado de baja no toca el ticket.
+    if "tipo_gasto_id" in update_data:
+        tipo_id = update_data["tipo_gasto_id"]
+        if tipo_id is None:
+            update_data["category"] = None
+        else:
+            tipo = await tipos_gasto_svc.obtener(db, ticket.company_id, tipo_id)
+            if tipo is None or not tipo.activo:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="La cuenta de gasto no existe o está dada de baja en esta empresa",
+                )
+            update_data["tipo_gasto_id"] = tipo.id
+            update_data["category"] = tipo.clave
     # `items` se aparta antes del bucle: sus elementos son `LineaTicketUpdate`, y
     # un `model_dump` los deja como diccionarios, que es justo lo que espera la
     # columna JSON. Setearlo como objeto y dejar que lo caste el driver seria
     # escribir `[{'LineaTicketUpdate': ...}]`.
     lineas = update_data.pop("items", None)
+    # Valores ANTES de tocar nada: son los que permiten decir "cambió X de A a B".
+    valores_antes = {k: getattr(ticket, k, None) for k in update_data}
     # Si la fecha viene en el cuerpo y es distinta de la que estaba, la escribio
     # una persona mirando el papel, y deja de ser provisional. Es el mismo
     # criterio que `review_ticket`: la procedencia de la fecha cambia cuando una
@@ -1795,6 +1935,10 @@ async def update_ticket(
     # del token (regla 23), no de un cuerpo que el cliente pueda mandar.
     # MEDIDO: se registraba como `update_ticket`, igual que la creacion y que la
     # revision. Son tres hechos distintos y el rastro no los distinguia.
+    cambios = [
+        {'campo': k, 'antes': str(valores_antes.get(k)), 'despues': str(v)}
+        for k, v in update_data.items() if str(valores_antes.get(k)) != str(v)
+    ]
     await registrar_auditoria(
         accion="actualizar_ticket",
         modulo="tickets",
@@ -1803,6 +1947,9 @@ async def update_ticket(
         detalles={
             "provider_name": ticket.provider_name,
             "total_amount": str(ticket.total_amount),
+            "expense_date": str(ticket.expense_date) if ticket.expense_date else None,
+            "provider_tax_id": ticket.provider_tax_id,
+            "cambios": cambios,
         },
         rol=usuario.perfil,
     )
@@ -1811,14 +1958,34 @@ async def update_ticket(
 
 
 @router.delete("/{ticket_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_ticket(ticket_id: UUID, db: AsyncSession = Depends(get_db)) -> None:
+async def delete_ticket(
+    empresa: EmpresaVisible,
+    ticket_id: UUID,
+    request: Request,
+    usuario: UsuarioActual,
+    db: AsyncSession = Depends(get_db),
+) -> None:
     """Delete a ticket."""
-    result = await db.execute(select(TicketModel).where(TicketModel.id == ticket_id))
-    ticket = result.scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="El ticket no existe"
-        )
+    ticket = await _ticket_en_empresa(db, ticket_id, empresa)
+
+    # Se capturan ANTES de borrar: despues del commit los atributos pueden
+    # estar expirados y el rastro quedaria sin el proveedor ni el total.
+    proveedor = ticket.provider_name
+    total = str(ticket.total_amount)
+    fecha = str(ticket.expense_date) if ticket.expense_date else None
+    rfc = ticket.provider_tax_id
 
     await db.delete(ticket)
     await db.commit()
+
+    await registrar_auditoria(
+        accion="delete",
+        modulo="tickets",
+        usuario_id=str(usuario.id),
+        registro_afectado=str(ticket_id),
+        detalles={"provider_name": proveedor, "total_amount": total, "expense_date": fecha, "provider_tax_id": rfc},
+        rol=usuario.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )

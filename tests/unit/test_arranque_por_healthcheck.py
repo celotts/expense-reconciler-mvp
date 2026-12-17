@@ -340,6 +340,21 @@ class TestElOrdenDeArranque:
 
 class TestMakeUpEspera:
 
+    @staticmethod
+    def _es_up(linea: str) -> bool:
+        # Los `--env-file` van entre `compose` y `up`, asi que el literal
+        # "docker compose up" ya no aparece. Se comprueban las dos palabras
+        # separadas: quitar `--wait` sigue matando el test.
+        normal = _sin_variables(linea)
+        return "docker compose" in normal and " up " in f" {normal} "
+
+    @staticmethod
+    def _tiene_wait(linea: str) -> bool:
+        # `--wait` como TOKEN, no como substring: `--wait-timeout 120` contiene
+        # la cadena "--wait" y daba verde con el `--wait` quitado. Una defensa
+        # que no puede cambiar el veredicto no esta defendiendo.
+        return bool(re.search(r"(?:^|\s)--wait(?:\s|$)", linea))
+
     def test_up_usa_wait(self):
         """`make up` tiene que esperar, no devolver el control antes de servir.
 
@@ -366,14 +381,12 @@ class TestMakeUpEspera:
         """
         receta = _lineas_de_receta("up")
 
-        assert any(
-            "docker compose up" in _sin_variables(l) and "--wait" in l for l in receta
-        ), (
+        assert any(self._es_up(l) and self._tiene_wait(l) for l in receta), (
             "la receta de `up` no lleva `--wait` en su `docker compose up`: "
             "devuelve el control antes de que la app este servible. (Ojo: este "
             "test mira la RECETA, no el archivo entero — `--wait` si aparece en "
             "los comentarios, y un test que lee comentarios no prueba el "
-            "comando.)"
+            "comando. Tampoco cuenta `--wait-timeout`: es otra bandera.)"
         )
 
     def test_up_force_usa_wait_tambien(self):
@@ -381,9 +394,7 @@ class TestMakeUpEspera:
         el mismo: mas lento no significa mas listo."""
         receta = _lineas_de_receta("up-force")
 
-        assert any(
-            "docker compose up" in _sin_variables(l) and "--wait" in l for l in receta
-        ), (
+        assert any(self._es_up(l) and self._tiene_wait(l) for l in receta), (
             "`up-force` tambien necesita `--wait`: `--no-cache` tarda mas, no "
             "significa que la app quede mas lista"
         )
@@ -411,4 +422,294 @@ class TestMakeUpEspera:
             f"`{lineas_de_up[0].strip()}` no declara `build`: `make up` levanta "
             "con la imagen anterior y un `requirements.txt` nuevo deja la API "
             "con imports rotos, sin error visible"
+        )
+
+
+class TestLosEnvFileDelArranque:
+    """Compose no interpola desde `env_file:`, solo desde `--env-file`.
+
+    El secreto esta escrito una sola vez, en `.env.local`. Si una sola receta
+    olvida pasarlo, Compose falla al interpolarten antes de crear el
+    contenedor — o peor: si el shell tiene la variable exportada, arranca aqui
+    y falla en la maquina de quien no la tiene. Por eso se mira CADA comando de
+    la receta, no si la cadena aparece en algun comentario del Makefile.
+    """
+
+    @staticmethod
+    def _comandos(objetivo: str) -> list[str]:
+        return [
+            l for l in _lineas_de_receta(objetivo)
+            if "docker compose" in _sin_variables(l)
+        ]
+
+    def test_up_pasa_los_dos_env_file_en_cada_comando(self):
+        for objetivo in ("up", "up-force"):
+            comandos = self._comandos(objetivo)
+            assert comandos, f"`{objetivo}` no tiene ningun comando de docker compose"
+            for comando in comandos:
+                normal = _sin_variables(comando)
+                assert "--env-file .env --env-file .env.local" in normal, (
+                    f"`{objetivo}` tiene un `docker compose` sin los dos --env-file: "
+                    f"{normal}"
+                )
+
+    def test_ninguna_receta_que_parsea_compose_olvida_los_env_file(self):
+        for objetivo in ("build", "up", "up-force", "down", "ps", "logs", "clean"):
+            comandos = self._comandos(objetivo)
+            assert comandos, f"`{objetivo}` no tiene ningun comando de docker compose"
+            for comando in comandos:
+                normal = _sin_variables(comando)
+                assert "--env-file .env --env-file .env.local" in normal, (
+                    f"`{objetivo}` abre Compose sin los dos --env-file: {normal}"
+                )
+
+    def test_el_shell_no_gana_a_los_env_file(self):
+        """Los secretos del shell no pueden ganarle a Compose.
+
+        MEDIDO el 2026-11-29: con `POSTGRES_PASSWORD` exportado en el shell con
+        un valor distinto de `.env.local`, Postgres nacía con la clave del
+        archivo y `migraciones` entraba con la del shell; `make up` moría en
+        `password authentication failed` antes de crear la API. Los dos
+        `--env-file` están bien: el que gana es el entorno del proceso. Quitar
+        una sola de las tres variables de `unexport` vuelve a abrir la puerta.
+        """
+        makefile = (RAIZ / "Makefile").read_text(encoding="utf-8")
+        directivas = [
+            linea.split()
+            for linea in makefile.splitlines()
+            if linea.strip().startswith("unexport ")
+        ]
+        assert directivas, "Makefile no tiene `unexport`: el shell gana a .env.local"
+        secretos = {nombre for directiva in directivas for nombre in directiva[1:]}
+        esperados = {"SECRET_KEY", "POSTGRES_PASSWORD", "password_inicial"}
+        assert esperados <= secretos, (
+            f"faltan secretos en `unexport`: {sorted(esperados - secretos)}"
+        )
+
+    @staticmethod
+    def _entorno(compose: dict, nombre: str) -> str:
+        # `postgres-reconciler` declara el entorno como mapping; los otros,
+        # como lista. Mirar solo las claves daria verde con la interpolacion
+        # quitada, porque la clave POSTGRES_PASSWORD sigue existiendo.
+        entorno = _servicio(compose, nombre).get("environment", [])
+        valores = entorno.values() if isinstance(entorno, dict) else entorno
+        return " ".join(str(v) for v in valores)
+
+    def test_la_api_sigue_recibiendo_el_secret_key_por_env_file(self, compose):
+        """`--env-file` solo interpola `${...}`; NO inyecta variables en el contenedor.
+
+        Quitar `.env.local` de `env_file:` deja a `config.py` sin `SECRET_KEY`
+        dentro del contenedor: genera una clave efimera y cada `--reload` cierra
+        las sesiones. El sintoma es "la sesion se cae de vez en cuando", que no
+        apunta al compose. Los dos mecanismos tienen que seguir vivos.
+        """
+        entorno = _servicio(compose, "expense-api")["env_file"]
+        rutas = [e["path"] if isinstance(e, dict) else e for e in entorno]
+        assert ".env" in rutas and ".env.local" in rutas, (
+            f"la API no recibe los dos archivos por env_file: {rutas}"
+        )
+
+    def test_compose_interpola_postgres_password_y_no_password_inicial(self, compose):
+        texto = COMPOSE.read_text(encoding="utf-8")
+        assert "${password_inicial" not in texto, (
+            "`password_inicial` volvio a ser la fuente del secreto: debe ser un "
+            "alias de `${POSTGRES_PASSWORD}`, no la variable que se interpolated"
+        )
+        for nombre in ("postgres-reconciler", "migraciones", "expense-api"):
+            entorno = self._entorno(compose, nombre)
+            assert "${POSTGRES_PASSWORD:?" in entorno, (
+                f"{nombre} no toma la contrasena de POSTGRES_PASSWORD: sin el :? "
+                "no hay mensaje accionable cuando falta .env.local"
+            )
+        entorno_api = self._entorno(compose, "expense-api")
+        assert "password_inicial=${POSTGRES_PASSWORD:?" in entorno_api, (
+            "app/main.py siembra el admin leyendo `password_inicial`: compose "
+            "tiene que inyectarlo como alias, sin escribir el secreto dos veces"
+        )
+
+    def test_el_wrapper_del_host_lee_config_de_env_y_pasa_los_env_file(self):
+        script = (RAIZ / "scripts/migrar.sh").read_text(encoding="utf-8")
+
+        assert "s/^POSTGRES_USER=//p' .env" in script
+        assert "s/^POSTGRES_DB=//p' .env" in script
+        assert "s/^POSTGRES_USER=//p' .env.local" not in script, (
+            "usuario y base son configuracion: leerlos de .env.local los hace "
+            "caer al default sin avisar"
+        )
+        assert 'COMPOSE_ENV=(--env-file .env --env-file .env.local)' in script
+        assert 'docker compose "${COMPOSE_ENV[@]}" exec' in script
+        assert 'docker compose "${COMPOSE_ENV[@]}" run' in script
+        assert "Falta POSTGRES_PASSWORD en .env.local" in script, (
+            "sin este preflight, un fallo de interpolacion se reportaba como "
+            "'La base no respondio' y mandaba a mirar el contenedor"
+        )
+
+
+class TestLasMigracionesSeAplicanAlArrancar:
+    """`init.sql` solo corre con el volumen VACIO.
+
+    MEDIDO el 2026-11-20: la base en vivo venia de otra rama, tenia registradas
+    `0019_lotes.sql`, `0020` y `0021`, y no tenia las 11 columnas que anade
+    `0019_extraccion_multipaís_y_controles.sql`. `GET /scan/files` daba 500 con
+    `column tickets.pais does not exist` y el Escáner mostraba "Error
+    desconocido". Aplicar la migracion con `psql` a mano arreglaba el
+    contenedor, no el proyecto: al recrearlo volveria a estar roto.
+
+    La defensa es un servicio de una pasada del que depende la API, con el
+    mismo patron que `modelos`. Si se quita, la API arranca contra una base
+    desactualizada y vuelve el 500.
+    """
+
+    def test_existe_el_servicio_de_migraciones(self, compose):
+        assert "migraciones" in compose["services"], (
+            "tiene que existir un servicio `migraciones`: sin el, `init.sql` "
+            "solo corre en una base nueva y una base existente se queda sin "
+            "las columnas de las migraciones nuevas"
+        )
+        servicio = _servicio(compose, "migraciones")
+
+        assert _condicion_de(servicio["depends_on"], "postgres-reconciler") == "service_healthy", (
+            "el servicio de migraciones no puede correr antes de que Postgres "
+            "este sano: `psql` fallaria con connection refused"
+        )
+        assert servicio["restart"] == "no", (
+            "es un trabajo de una pasada: con `restart: always` una migracion "
+            "fallida se reintentaria en bucle"
+        )
+
+        montajes = [str(m) for m in servicio["volumes"]]
+        assert any("./db:" in m for m in montajes), (
+            "tiene que montar `./db` para ver los .sql de db/migrations/"
+        )
+        assert any("migrar_auto.sh" in m for m in montajes), (
+            "tiene que montar el script que aplica, no copiarlo dentro de la imagen"
+        )
+        entrypoint = " ".join(str(p) for p in servicio["entrypoint"])
+        assert "migrar_auto.sh" in entrypoint, (
+            "el entrypoint tiene que correr `migrar_auto.sh`: si apunta a otro "
+            "script, el que se comprueba aqui no es el que se ejecuta"
+        )
+
+    def test_la_api_no_arranca_hasta_que_las_migraciones_terminan(self, compose):
+        depends = _servicio(compose, "expense-api")["depends_on"]
+
+        assert _condicion_de(depends, "migraciones") == "service_completed_successfully", (
+            "la API tiene que esperar a `migraciones` con "
+            "`service_completed_successfully`. El healthcheck de Postgres solo "
+            "pregunta por `tickets`, que existe desde `init.sql`, NO por las "
+            "columnas nuevas: sin esta espera el arranque daba 500 en "
+            "/scan/files aunque Compose dijera que todo estaba healthy"
+        )
+
+    def test_el_servicio_toma_el_password_y_el_usuario_de_la_misma_configuracion(self, compose):
+        servicio = _servicio(compose, "migraciones")
+        environment = " ".join(str(v) for v in servicio.get("environment", []))
+
+        assert any(".env" in str(f) for f in servicio.get("env_file", [])), (
+            "el servicio tiene que leer `.env`: ahi estan POSTGRES_USER y "
+            "POSTGRES_DB. sin el, el script caeria a sus defaults"
+        )
+        assert "PGPASSWORD" in environment, (
+            "el `psql` del script necesita la contraseña: sin PGPASSWORD intenta "
+            "pedirla por stdin y el contenedor se queda esperando"
+        )
+
+    def test_el_wrapper_del_host_usa_el_usuario_que_existe(self):
+        script = (RAIZ / "scripts/migrar.sh").read_text(encoding="utf-8")
+
+        assert 'USUARIO="postgres"' not in script, (
+            "`postgres` no es un rol de esta base: el entrypoint crea solo "
+            "`POSTGRES_USER` (admin). MEDIDO: `FATAL: role \"postgres\" does "
+            'not exist` -> "La base no respondio" aunque estuviera sana'
+        )
+        assert "POSTGRES_USER" in script and "POSTGRES_DB" in script, (
+            "el wrapper tiene que leer usuario y base de `.env`, igual que "
+            "Compose; un segundo sitio con el rol escrito a mano puede "
+            "dejar de coincidir"
+        )
+
+    def test_no_hay_dos_bucles_que_apliquen_las_migraciones(self):
+        wrapper = (RAIZ / "scripts/migrar.sh").read_text(encoding="utf-8")
+        auto = (RAIZ / "scripts/migrar_auto.sh").read_text(encoding="utf-8")
+
+        assert 'docker compose "${COMPOSE_ENV[@]}" run --rm --no-deps migraciones' in wrapper, (
+            "`make migrar` tiene que delegar al MISMO servicio que corre en el "
+            "arranque, no aplicar por su cuenta. El array de --env-file va antes: "
+            "sin el, Compose no interpola y el wrapper muere en un shell limpio"
+        )
+        assert "-f \"$CONTENEDOR_DB" not in wrapper, (
+            "el bucle viejo con `docker compose exec ... psql -f` sigue en el "
+            "wrapper: dos implementaciones divergen y la del arranque es la "
+            "que nadie mira"
+        )
+        assert "CREATE TABLE IF NOT EXISTS schema_migrations" in auto, (
+            "el script del contenedor tiene que crear el registro si la base "
+            "es anterior a el; las migraciones son idempotentes"
+        )
+
+    def test_el_registro_se_escribe_despues_de_aplicar(self):
+        auto = (RAIZ / "scripts/migrar_auto.sh").read_text(encoding="utf-8")
+
+        aplica = auto.find('-f "$archivo"')
+        registra = auto.find("INSERT INTO schema_migrations")
+
+        assert aplica >= 0 and registra >= 0, (
+            "el script tiene que aplicar el archivo y registrar que lo aplico"
+        )
+        assert aplica < registra, (
+            "registrar antes del `psql -f` marcaría como al dia una base a la "
+            "que no le corrio el DDL: el proximo arranque saltaria la migracion"
+        )
+        assert "ON_ERROR_STOP=1" in auto, (
+            "sin `ON_ERROR_STOP=1`, un error a mitad del archivo no detiene "
+            "`psql` y la migracion se daria por aplicada"
+        )
+
+    def test_la_validacion_acepta_el_nombre_real_y_sigue_cazando_inyeccion(self):
+        auto = (RAIZ / "scripts/migrar_auto.sh").read_text(encoding="utf-8")
+        real = next((RAIZ / "db/migrations").glob("0019_extraccion*.sql"), None)
+
+        assert real is not None, "no existe la migracion 0019 de extraccion"
+        assert "í" in real.name, (
+            "el nombre real lleva acento: si un dia se renombra sin el, este "
+            "test tiene que cambiar con el archivo"
+        )
+        assert "[!A-Za-z0-9_.-]" not in auto, (
+            "la validacion ASCII rechazo `0019_extraccion_multipaís...` en la "
+            "primera corrida: el servicio salio con 1, la API no arranco y "
+            "`make up` fallo. El nombre se pega al SQL, pero los acentos son "
+            "legitimos; lo que se prohibe son las comillas y el punto y coma"
+        )
+        assert "*\"'\"*" in auto and "*';'*" in auto, (
+            "se pueden aceptar acentos, pero NO se puede soltar la defensa "
+            "contra una comilla simple o un punto y coma en el nombre: se pega "
+            "al INSERT y seria DDL arbitrario"
+        )
+
+    def test_el_seed_registra_cada_archivo_con_su_nombre_exacto(self):
+        """La base nueva nace con el libro de migraciones bien llevado.
+
+        MEDIDO el 2026-11-26: el seed tenia `0020_auditoria_segura` sin el
+        sufijo `.sql` y no tenia `0027_costo_del_kardex.sql`. Las dos migraciones
+        son idempotentes, asi que el arranque no reventaba: el servicio volvia
+        a aplicar 0020 y 0027 y anadia una fila que no corresponde a ningun
+        archivo. No era un fallo visible, era un registro que mentia sobre que
+        se aplico. Aqui se compara el nombre EXACTO, no el numero: recortar el
+        sufijo es lo que hacia que el bucle no encontrara la fila.
+        """
+        ini = (RAIZ / "db/init.sql").read_text(encoding="utf-8")
+        inicio = ini.index("INSERT INTO schema_migrations (nombre) VALUES")
+        fin = ini.index("ON CONFLICT (nombre) DO NOTHING;", inicio)
+        registradas = set(re.findall(r"\('([^']+)'\)", ini[inicio:fin]))
+        archivos = {p.name for p in (RAIZ / "db/migrations").glob("*.sql")}
+
+        assert not (archivos - registradas), (
+            "migraciones sin registrar en el init: "
+            + ", ".join(sorted(archivos - registradas))
+            + ". El servicio las aplicara de nuevo en cada base nueva"
+        )
+        assert not (registradas - archivos), (
+            "nombres registrados que no son archivos: "
+            + ", ".join(sorted(registradas - archivos))
+            + ". El libro dice que se aplico algo que no existe"
         )

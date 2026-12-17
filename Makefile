@@ -1,4 +1,5 @@
 .PHONY: build up up-force down logs ps stats disk clean prune insomnia insomnia-check \
+        env-check env-init verificar-defensas \
         migrar migrar-list migrar-estado up-dev up-qa up-prod up_dev up_qa
 
 # Forzar el socket correcto de Docker en macOS si Docker Desktop lo requiere
@@ -7,6 +8,19 @@ export DOCKER_HOST ?= unix://$(HOME)/.docker/run/docker.sock
 # Ambiente: prod (default), dev o qa. Se puede usar con `make up ENV=dev`.
 ENV ?= prod
 COMPOSE_FILES := -f docker-compose.yml
+# Compose no interpola desde `env_file:`, solo desde `--env-file`. Cada receta
+# que parsea el proyecto lleva los dos.
+#
+# `unexport` es lo que hace que esos archivos GANEN al shell. Compose resuelve
+# `${POSTGRES_PASSWORD:?...}` primero desde el entorno del proceso: si el shell
+# exporta una clave distinta de `.env.local`, Postgres nace con la del archivo
+# (`env_file:`) y `migraciones` intenta entrar con la del shell -> `password
+# authentication failed`. MEDIDO el 2026-11-29 en `make up`: exit 2 antes de
+# crear la API. `env -u ... make up` arreglaba una corrida y no el proyecto.
+# Las tres se quitan juntas: `password_inicial` es el alias que compose inyecta,
+# y `SECRET_KEY` es el otro secreto que no debe venir del entorno del shell.
+unexport SECRET_KEY POSTGRES_PASSWORD password_inicial
+
 ifeq ($(ENV),dev)
 COMPOSE_FILES += -f docker-compose.dev.yml
 else ifeq ($(ENV),qa)
@@ -14,7 +28,7 @@ COMPOSE_FILES += -f docker-compose.qa.yml
 endif
 
 build:
-	docker compose $(COMPOSE_FILES) build
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local build
 
 # up reconstruye las imagenes (usa cache de capas) antes de levantar,
 # para no usar imagenes vieja cuando cambia requirements.txt o el codigo del front.
@@ -51,16 +65,16 @@ build:
 # quedarse sirviendo: con `--no-deps`, `modelos` no entra en la espera y el
 # codigo de salida dice la verdad.
 up: build
-	docker compose $(COMPOSE_FILES) up -d --remove-orphans
-	docker compose $(COMPOSE_FILES) up -d --no-deps --wait --wait-timeout 120 expense-api expense-front
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local up -d --remove-orphans
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local up -d --no-deps --wait --wait-timeout 120 expense-api expense-front
 
 # up-force ignora la cache de Docker y rehace todas las capas.
 # El `--wait` es el mismo y por el mismo motivo: `--no-cache` tarda mas, no
 # significa que la app quede mas lista.
 up-force:
-	docker compose $(COMPOSE_FILES) build --no-cache
-	docker compose $(COMPOSE_FILES) up -d --remove-orphans
-	docker compose $(COMPOSE_FILES) up -d --no-deps --wait --wait-timeout 120 expense-api expense-front
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local build --no-cache
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local up -d --remove-orphans
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local up -d --no-deps --wait --wait-timeout 120 expense-api expense-front
 
 up-dev:
 	$(MAKE) up ENV=dev
@@ -78,13 +92,13 @@ up_qa:
 	$(MAKE) up ENV=qa
 
 down:
-	docker compose $(COMPOSE_FILES) down
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local down
 
 ps:
-	docker compose ps
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local ps
 
 logs:
-	docker compose logs -f
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local logs -f
 
 # Consumo de RAM/CPU en vivo contra la cuota de cada contenedor.
 stats:
@@ -104,6 +118,22 @@ insomnia:
 # anades una ruta y te quieres acordar de que hay que regenerar.
 insomnia-check:
 	python3 scripts/generar_insomnia.py --check
+
+# `.env.example` es la plantilla COMPLETA. `env-check` solo lee: no borra ni
+# sobrescribe .env ni .env.local. `env-init` crea archivos ausentes con open("x"):
+# si ya existen, los deja intactos. Es la forma de estandarizar sin perder
+# configuracion local ni secretos.
+env-check:
+	python3 scripts/verificar_env.py
+
+env-init:
+	python3 scripts/verificar_env.py --init
+
+# Todas las defensas por mutacion. El orquestador descubre los scripts por
+# nombre: anadir uno nuevo no pide tocar esta receta ni el CI. Secuencial porque
+# cada verificador escribe el archivo original, corre los tests y lo restaura.
+verificar-defensas:
+	python3 scripts/verificar_todas_las_mutaciones.py
 
 # ===========================================================================
 # Migraciones: SOLO para una base que YA EXISTE
@@ -178,7 +208,7 @@ migrar:
 
 # Borra contenedores, red y volumenes (INCLUYE la base de datos y los modelos).
 clean:
-	docker compose down -v
+	docker compose $(COMPOSE_FILES) --env-file .env --env-file .env.local down -v
 
 # Borra solo imagenes huerfanas y cache de build. Conserva volumenes y datos.
 # No toca imagenes de infraestructura de Docker Desktop (kindest/node, envoy).

@@ -21,12 +21,12 @@ Cada endpoint de escritura pide `UsuarioVerificado`, o sea token **y** la
 contrasena de quien lo hace (`X-Contrasena-Actual`). Un token robado no basta para
 dar de baja a otra cuenta ni para cambiar una contrasena.
 
-Lo que sigue SIN resolver, y conviene no olvidar: **no hay roles**. Cualquier
-cuenta autenticada puede dar de baja a otra, porque `users` no tiene columna de rol.
-Lo que hace `UsuarioVerificado` es acotar el dano —un atacante con un token robado
-tampoco tendria la contrasena—, no decidir quien puede tocar a quien. Eso necesita
-un modelo de roles que no existe. Ver la nota larga de
-`app/core/deps.py::get_current_user_verificado`.
+Lo que sigue SIN resolver aqui, y conviene no olvidar: estos endpoints no
+deciden quién puede tocar a quién con base en un rol por empresa. `perfil` es
+texto libre y sigue siendo una etiqueta; la autoridad de Mantenimiento se
+exige en las rutas NUEVAS (`/usuarios/membresias`, `/usuarios/{id}/contrasena-
+admin`), que son las que cambian roles y claves ajenas. Los endpoints
+anteriores se conservan como estaban para no romper a quien ya los usa.
 
 ORDEN DE LAS RUTAS
 ------------------
@@ -40,23 +40,54 @@ colisionan cuesta menos que demostrar que no colisionan.
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.core.deps import Sesion, UsuarioActual, UsuarioVerificado
+from app.core.deps import (
+    EmpresaActiva,
+    Sesion,
+    UsuarioActual,
+    UsuarioVerificado,
+    requiere_rol,
+)
+from app.core.enums import RolEmpresa
 from app.core.security import hashear_contrasena, verificar_contrasena
 from app.models.user import UserModel
+from app.services import membresias_service
+from app.services.auditoria import (
+    registrar_auditoria,
+    registrar_update_auditoria,
+)
+from app.services.revocacion import (
+    revocar_sesiones_de_usuario,
+    revocar_token_actual,
+)
 from app.schemas.auth import (
     CambioContrasenaRequest,
     UsuarioCreate,
     UsuarioResponse,
     UsuarioUpdate,
 )
+from app.schemas.membresias import (
+    MembresiaCreate,
+    MembresiaItemResponse,
+    MembresiaUpdate,
+    ResetContrasenaAdminRequest,
+)
 
 router = APIRouter(tags=["Usuarios"])
+
+# La autoridad para administrar cuentas NO es `perfil`: es el rol EN la empresa
+# activa, ledo de la BD en cada peticion. `requiere_rol` no se aplica al router
+# entero porque listar y cambiar la propia clave no son mantenimiento.
+Administrador = Annotated[
+    RolEmpresa,
+    Depends(requiere_rol(RolEmpresa.OWNER, RolEmpresa.ADMIN)),
+]
 
 
 async def _cuenta(db: Sesion, usuario_id: UUID) -> UserModel:
@@ -110,8 +141,9 @@ async def listar_cuentas(
 @router.post("", response_model=UsuarioResponse, status_code=status.HTTP_201_CREATED)
 async def registrar_usuario(
     datos: UsuarioCreate,
+    request: Request,
     db: Sesion,
-    _: UsuarioVerificado,
+    actor: UsuarioVerificado,
 ) -> UsuarioResponse:
     """Registra una nueva cuenta en el sistema.
 
@@ -157,7 +189,97 @@ async def registrar_usuario(
         ) from err
 
     await db.refresh(nuevo_usuario)
+    # Sin contraseñas ni hashes en el rastro: solo quien la creo y con que
+    # perfil y grupo nacio la cuenta.
+    await registrar_auditoria(
+        accion="crear_usuario",
+        modulo="usuarios",
+        usuario_id=str(actor.id),
+        registro_afectado=str(nuevo_usuario.id),
+        detalles={
+            "nombre": nuevo_usuario.nombre,
+            "email": correo,
+            "perfil": nuevo_usuario.perfil,
+            "grupo": nuevo_usuario.grupo,
+        },
+        rol=actor.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )
     return UsuarioResponse.model_validate(nuevo_usuario)
+
+
+# Estas tres rutas van ANTES de `/{usuario_id}` a proposito. El parametro esta
+# tipado como UUID, pero el patron de la ruta no tiene convertidor: sin este
+# orden, GET /usuarios/membresias caeria en `obtener_cuenta` y daria un 422
+# diciendo que "membresias" no es un UUID. El que manda es el primer match.
+@router.get("/membresias", response_model=list[MembresiaItemResponse])
+async def listar_membresias(
+    db: Sesion,
+    company_id: EmpresaActiva,
+    _: Administrador,
+) -> list[MembresiaItemResponse]:
+    """Las cuentas y sus roles EN la empresa activa.
+
+    No es `GET /companies`: aqui la pregunta es quien trabaja en ESTA empresa
+    y con que autoridad, no que empresas existen en el sistema.
+    """
+    return await membresias_service.listar_membresias(db, company_id)
+
+
+@router.post(
+    "/membresias",
+    response_model=MembresiaItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def asignar_membresia(
+    datos: MembresiaCreate,
+    request: Request,
+    db: Sesion,
+    company_id: EmpresaActiva,
+    actor: UsuarioVerificado,
+    rol: Administrador,
+) -> MembresiaItemResponse:
+    """Da acceso a una cuenta ya creada, con un rol en la empresa activa.
+
+    La empresa NO se toma del cuerpo: viene de `X-Company-ID`, validado contra
+    las membresias del que llama. Un `company_id` en el JSON recibe 422.
+    """
+    return await membresias_service.asignar_membresia(
+        db,
+        company_id,
+        datos,
+        actor_id=actor.id,
+        actor_rol=rol,
+        ip=request.client.host if request.client else "desconocida",
+    )
+
+
+@router.patch("/membresias/{usuario_id}", response_model=MembresiaItemResponse)
+async def actualizar_membresia(
+    usuario_id: UUID,
+    datos: MembresiaUpdate,
+    request: Request,
+    db: Sesion,
+    company_id: EmpresaActiva,
+    actor: UsuarioVerificado,
+    rol: Administrador,
+) -> MembresiaItemResponse:
+    """Cambia el rol o deja sin acceso a la cuenta EN la empresa activa.
+
+    Dar de baja la membresia (`activo=false`) no borra la fila ni la cuenta:
+    es la misma decision que `is_active` en `users`, pero con alcance de empresa.
+    """
+    return await membresias_service.actualizar_membresia(
+        db,
+        company_id,
+        usuario_id,
+        datos,
+        actor_id=actor.id,
+        actor_rol=rol,
+        ip=request.client.host if request.client else "desconocida",
+    )
 
 
 @router.get("/{usuario_id}", response_model=UsuarioResponse)
@@ -172,6 +294,7 @@ async def obtener_cuenta(
 async def actualizar_cuenta(
     usuario_id: UUID,
     datos: UsuarioUpdate,
+    request: Request,
     db: Sesion,
     actor: UsuarioVerificado,
 ) -> UsuarioResponse:
@@ -193,8 +316,8 @@ async def actualizar_cuenta(
     ------------------------------
 
     Se permite, y es decision. Bloquearlo tendria sentido si hubiera un
-    administrador que te pudiera reponer el acceso; sin roles, "no te puedes dar de
-    baja" es tambien "no te puede dar de baja nadie", y el unico camino seria el
+    administrador que te pudiera reponer el acceso; sin roles aqui, "no te puedes
+    dar de baja" es tambien "no te puede dar de baja nadie", y el unico camino seria el
     script con la base de datos. Que sea el unico sistema con una sola cuenta y
     esta se cierre a si misma es un fallo de recuperacion, no un agujero: el
     efectivo del que se trata esta en la base y en los papeles.
@@ -208,7 +331,7 @@ async def actualizar_cuenta(
     cambios = datos.model_dump(exclude_unset=True)
     if not cambios:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="No mandaste ningún campo que se pueda cambiar",
         )
 
@@ -241,10 +364,32 @@ async def actualizar_cuenta(
                 ),
             )
 
+    valores_antes = {k: getattr(cuenta, k, None) for k in cambios}
     for campo, valor in cambios.items():
         setattr(cuenta, campo, valor)
     await db.commit()
     await db.refresh(cuenta)
+    # `is_active=False` ya cierra la puerta en la SIGUIENTE peticion, porque
+    # `get_current_user` lee la fila cada vez. Ademas se revocan las sesiones
+    # conocidas para que la baja quede escrita en tokens_revocados, que es
+    # append-only y responde "quien cerro esto" sin depender del perfil.
+    if cambios.get("is_active") is False:
+        await revocar_sesiones_de_usuario(db, cuenta.id, "baja_cuenta")
+    # Cubre el cambio de perfil y la baja (`is_active=False`): los dos son
+    # el mismo hecho para la auditoria, que campos cambiaron y quien lo hizo.
+    # Solo los campos que venian en el cuerpo (`exclude_unset`).
+    await registrar_update_auditoria(
+        modelo="usuarios",
+        registro_id=str(cuenta.id),
+        campos_modificados=sorted(cambios.keys()),
+        usuario_id=str(actor.id),
+        valores_anteriores=valores_antes,
+        valores_nuevos=cambios,
+        nombre=cuenta.nombre,
+        rol=actor.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        db=db,
+    )
     return UsuarioResponse.model_validate(cuenta)
 
 
@@ -252,8 +397,9 @@ async def actualizar_cuenta(
 async def cambiar_contrasena(
     usuario_id: UUID,
     cuerpo: CambioContrasenaRequest,
+    request: Request,
     db: Sesion,
-    _: UsuarioVerificado,
+    actor: UsuarioVerificado,
 ) -> None:
     """Rota la contrasena de una cuenta.
 
@@ -272,18 +418,18 @@ async def cambiar_contrasena(
     atacante con un token robado podria cambiar la contrasena de cualquiera, que
     es el takeover permanente que `CambioContrasenaRequest` documenta.
 
-    Y POR QUE NO SE INVALIDAN LOS TOKENS
-    ------------------------------------
+    Y QUE PASA CON LOS TOKENS
+    -------------------------
 
-    Porque no hay forma de hacerlo. `crear_token` firma con `SECRET_KEY` y sin un
-    `jti` ni una lista de revocacion, un token emitido antes del cambio sigue
-    siendo criptograficamente valido hasta que caduca (8 horas). `AGENTS.md` ya lo
-    dice de `SECRET_KEY`: "lo que NO hay es revocacion de tokens: uno robado vive
-    8 horas". Rotar la contrasena acorta la ventana a partir del siguiente login,
-    no de golpe, y decirlo aqui es mejor que prometer lo que no hace.
+    Se revocan las sesiones CONOCIDAS de la cuenta (`tokens_revocados`,
+    append-only), incluida la propia si es la cuenta de quien llama. Quien
+    rotó su clave tiene que volver a entrar: es incómodo, pero es lo único que
+    hace que "cambiar la contrasena" signifique algo para un token robado.
 
-    Cuando la cuenta es la propia, esto no importa: la sesion del que la rotó
-    sigue viva, que es lo comodo. Cuando es otra, es lo que hay.
+    Un token emitido pero nunca usado no tiene fila de actividad y no se puede
+    nombrar: sigue vivo hasta `exp`. No se inventa un `jti` para el: la base
+    no puede revocar lo que no conoce, y decirlo aqui evita prometer una
+    revocacion total que no existe.
     """
     cuenta = await _cuenta(db, usuario_id)
 
@@ -303,3 +449,62 @@ async def cambiar_contrasena(
     # para el login.
     cuenta.password_hash = hashear_contrasena(cuerpo.contrasena_nueva)  # type: ignore
     await db.commit()
+    await revocar_sesiones_de_usuario(db, cuenta.id, "cambio_contrasena")
+    if cuenta.id == actor.id:
+        # Si el override de tests no puso jti en `request.state`, esto no hace
+        # nada; en produccion cierra tambien la sesion que hizo el cambio.
+        await revocar_token_actual(request, db, actor.id, "cambio_contrasena")
+    # Se audita QUE se roto la contrasena y quien lo hizo, nunca el valor:
+    # ni la nueva, ni la actual, ni el hash entran en el rastro.
+    await registrar_auditoria(
+        accion="cambiar_contrasena",
+        modulo="usuarios",
+        usuario_id=str(actor.id),
+        registro_afectado=str(cuenta.id),
+        detalles={"nombre": cuenta.nombre, "email": cuenta.email},
+        rol=actor.perfil,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )
+
+
+@router.post("/{usuario_id}/contrasena-admin", status_code=status.HTTP_204_NO_CONTENT)
+async def reset_contrasena_admin(
+    usuario_id: UUID,
+    cuerpo: ResetContrasenaAdminRequest,
+    request: Request,
+    db: Sesion,
+    actor: UsuarioVerificado,
+    rol: Administrador,
+) -> None:
+    """Fija la clave de otra cuenta, firmada por un administrador de la empresa.
+
+    No es el endpoint anterior con un permiso distinto: son dos preguntas.
+    `POST /{id}/contrasena` prueba que quien llama conoce la clave DE ESA
+    cuenta, y sirve para cambiar la propia. Aqui nadie puede conocer la clave
+    ajena: la prueba es la contrasena DE QUIEN ADMINISTRA (`UsuarioVerificado`)
+    mas su rol en la empresa (`Administrador`). Sin las dos, un token robado
+    bastaria para tomar permanentemente la cuenta de otro.
+
+    La clave nueva no se guarda en texto, no se devuelve y nunca entra en la
+    auditoria. Las sesiones conocidas de la cuenta quedan revocadas, con el
+    motivo `reset_administrativo` en `tokens_revocados`. Un token emitido pero
+    nunca usado no tiene `jti` conocido por la base y vive hasta `exp`: es la
+    ventana que queda, y se dice aqui en vez de disimularla.
+    """
+    cuenta = await _cuenta(db, usuario_id)
+    cuenta.password_hash = hashear_contrasena(cuerpo.contrasena_nueva)  # type: ignore
+    await db.commit()
+    await revocar_sesiones_de_usuario(db, cuenta.id, "reset_administrativo")
+    await registrar_auditoria(
+        accion="reset_contrasena_admin",
+        modulo="usuarios",
+        usuario_id=str(actor.id),
+        registro_afectado=str(cuenta.id),
+        detalles={"nombre": cuenta.nombre, "email": cuenta.email},
+        rol=rol.value,
+        ip=request.client.host if request.client else "desconocida",
+        resultado="exito",
+        db=db,
+    )

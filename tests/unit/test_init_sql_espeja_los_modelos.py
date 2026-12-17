@@ -42,6 +42,10 @@ TABLAS = [
     "users",
     "tickets",
     "bank_transactions",
+    "bancos",
+    "cuentas_bancarias",
+    "payment_sources",
+    "ticket_payment_allocations",
     "reconciliations",
     "accounting_mappings",
     "scan_files",
@@ -53,6 +57,11 @@ TABLAS = [
     "productos",
     "movimientos_inventario",
     "auditoria",
+    "cajas_chicas",
+    "movimientos_caja",
+    "usuarios_empresas",
+    "tokens_revocados",
+    "sesiones_activas",
 ]
 
 
@@ -141,11 +150,15 @@ def _columnas_de_los_modelos() -> dict[str, set[str]]:
     from app.models import (
         AccountingMappingModel,
         Auditoria,
+        BancoModel,
+        CuentaBancariaModel,
         BankTransactionModel,
+        CajaChicaModel,
         CierrePeriodoModel,
         CompanyModel,
         CompraItemModel,
         CompraModel,
+        MovimientoCajaModel,
         MovimientoInventarioModel,
         ProductoModel,
         ReconciliationModel,
@@ -154,7 +167,12 @@ def _columnas_de_los_modelos() -> dict[str, set[str]]:
         TicketDocumentModel,
         TicketModel,
         TipoGastoModel,
+        TokenRevocado,
+        SesionActiva,
         UserModel,
+        UsuarioEmpresaModel,
+        PaymentSourceModel,
+        TicketPaymentAllocationModel,
     )
 
     por_tabla = [
@@ -162,6 +180,15 @@ def _columnas_de_los_modelos() -> dict[str, set[str]]:
         (UserModel, "users"),
         (TicketModel, "tickets"),
         (BankTransactionModel, "bank_transactions"),
+        (BancoModel, "bancos"),
+        (CuentaBancariaModel, "cuentas_bancarias"),
+        (CajaChicaModel, "cajas_chicas"),
+        (MovimientoCajaModel, "movimientos_caja"),
+        (UsuarioEmpresaModel, "usuarios_empresas"),
+        (TokenRevocado, "tokens_revocados"),
+        (SesionActiva, "sesiones_activas"),
+        (PaymentSourceModel, "payment_sources"),
+        (TicketPaymentAllocationModel, "ticket_payment_allocations"),
         (ReconciliationModel, "reconciliations"),
         (AccountingMappingModel, "accounting_mappings"),
         (ScanFileModel, "scan_files"),
@@ -309,7 +336,7 @@ class TestElInitSqlDiceLoMismoQueLosModelos:
 
         ## POR QUE HACE FALTA UNA EXCEPCION
 
-        `schema_migrations` la escribe `scripts/migrar.sh`, no la aplicacion. Es
+        `schema_migrations` la escribe `scripts/migrar_auto.sh`, no la aplicacion. Es
         el registro de que migraciones se aplicaron, y el registro lo escribe la
         herramienta que migra.
 
@@ -329,12 +356,14 @@ class TestElInitSqlDiceLoMismoQueLosModelos:
         # Anadir una aqui es facil y por eso hay un test aparte que comprueba que
         # cada una sigue teniendo su `porque`.
         sin_modelo = {
-            # El registro de migraciones aplicadas. La escribe `scripts/migrar.sh`
+            # El registro de migraciones aplicadas. La escribe `scripts/migrar_auto.sh`
             # despues de que `psql` salga con 0, y NADIE mas: por eso no es un
             # modelo. Sin ella no hay forma de saber si una base ya esta al dia,
             # porque `init.sql` replica las 12 migraciones y una base nueva se ve
-            # igual que una migrada. Ver `scripts/migrar.sh`.
-            "schema_migrations": "la escribe scripts/migrar.sh, no la aplicacion",
+            # igual que una migrada. Ver `scripts/migrar_auto.sh`.
+            "schema_migrations": "la escribe scripts/migrar_auto.sh, no la aplicacion",
+            # Tabla DDL creada en db/init.sql; aun sin modelo ORM activo en app/models.
+            "closed_accounting_periods": "tabla DDL en db/init.sql sin modelo ORM aun en app/models",
         }
 
         huerfanas = creadas - conocidas - set(sin_modelo)

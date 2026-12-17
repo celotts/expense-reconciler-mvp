@@ -1,7 +1,7 @@
 import pytest
 from decimal import Decimal
 from datetime import date
-from app.services.parser_service import parse_bank_csv, extract_ticket_data, _parse_receipt_text
+from app.services.parser_service import parse_bank_csv, _parse_receipt_text
 
 
 class TestBankCSVParser:
@@ -312,7 +312,6 @@ TOTAL: $100.00
 
     def test_extract_ticket_data_pdf_returns_structured_result(self, sample_ticket_text):
         # Test usando la función de parseo directo (sin PDF real)
-        from app.services.parser_service import TicketExtractionResult
         result = _parse_receipt_text(sample_ticket_text)
         
         assert isinstance(result.provider_name, str)
@@ -838,6 +837,98 @@ class TestProveedorEnMinusculasSostenidas:
         """
         assert _parse_receipt_text("AB\nTOTAL: 100.00\n").provider_name == "Unknown Provider"
         assert _parse_receipt_text("1234\nTOTAL: 100.00\n").provider_name == "Unknown Provider"
+
+
+class TestProveedorEnCfdiconTipoDeDocumentoPegado:
+    """MEDIDO 2026-11-27: el tablero mostraba un encabezado como proveedor.
+
+    Tres CFDI reales de esta maquina tenian `provider_name =
+    "ClaveProd Cant Unidad Descripción P. Unitario Importe"`, y por eso
+    "Principales proveedores" mostraba ese texto en vez de la razon social.
+    La primera linea del PDF traia el nombre del emisor SEGUIDO de
+    "FACTURA ELECTRÓNICA (CFDI 4.0)"; se descartaba por el boilerplate y el
+    parser seguia hasta la fila de encabezados de conceptos.
+    """
+
+    TEXTO_REAL = (
+        "OPERADORA GASTRONOMICA DEL BAJIO SA DE CV FACTURA ELECTRÓNICA (CFDI 4.0)\n"
+        "RFC: OGB150304MN2 Folio: R-33109\n"
+        "RECEPTOR: SOLUCIONES TECNOLOGICAS CELOTTS SA DE CV | RFC: STC220115XY9\n"
+        "ClaveProd Cant Unidad Descripción P. Unitario Importe\n"
+        "SERVICIO DE CATERING 1 1 1148.40 1148.40\n"
+        "SUBTOTAL 1148.40\n"
+        "TOTAL 1148.40\n"
+    )
+
+    def test_toma_el_nombre_impreso_antes_del_tipo_de_documento(self):
+        resultado = _parse_receipt_text(self.TEXTO_REAL)
+        assert resultado.provider_name == "OPERADORA GASTRONOMICA DEL BAJIO SA DE CV"
+        assert resultado.provider_tax_id == "OGB150304MN2"
+
+    def test_el_encabezado_de_conceptos_nunca_es_proveedor(self):
+        """Contraprueba: sin el filtro, este texto daba el encabezado."""
+        texto = self.TEXTO_REAL.replace(
+            "OPERADORA GASTRONOMICA DEL BAJIO SA DE CV FACTURA ELECTRÓNICA (CFDI 4.0)\n", ""
+        )
+        assert "ClaveProd" not in _parse_receipt_text(texto).provider_name
+
+    def test_una_linea_solo_de_boilerplate_sigue_sin_ser_nombre(self):
+        texto = "FACTURA ELECTRÓNICA (CFDI 4.0)\nTOTAL: 100.00\n"
+        assert _parse_receipt_text(texto).provider_name == "Unknown Provider"
+
+    def test_no_se_recorta_un_nombre_que_solo_empieza_igual(self):
+        """Quitar el sufijo no puede comerse parte del nombre del emisor."""
+        texto = (
+            "COMERCIALIZADORA OFFICE QUERETARO SA DE CV FACTURA ELECTRÓNICA (CFDI 4.0)\n"
+            "RFC: COQ180512AB1\nTOTAL: 3,712.00\n"
+        )
+        assert _parse_receipt_text(texto).provider_name == (
+            "COMERCIALIZADORA OFFICE QUERETARO SA DE CV"
+        )
+
+
+class TestLaMarcaImpresaGanaSobreElArticulo:
+    """MEDIDO: un ticket de Bodega Aurrera se guardaba como `PANA C`.
+
+    El OCR del comprobante real devolvia el logo partido (`“odegaAurrera AN`,
+    sin la B) y mas abajo una linea de articulo (`PANA C`). El logo no pasaba
+    los filtros generales de nombre; el articulo si, porque tenia tres
+    mayusculas. El gasto quedaba atribuido a un producto.
+
+    La defensa no es una lista de nombres que el sistema inventa: es la marca
+    IMPRESA en el papel. Se acepta aunque el OCR se coma una letra, y se busca
+    antes que el candidato generico para que un articulo que aparezca antes no
+    gane por posicion.
+    """
+
+    # Texto tal como salio del OCR, con el ruido delante de la marca.
+    TEXTO_REAL = (
+        "PANA C\n"
+        "ARTICULO\n"
+        "“odegaAurrera AN\n"
+        "7503049558042 Dona Croce\n"
+        "ABARROTES PROCESADOS. 24004\n"
+        "yh eae On 217.27\n"
+        "A ARE 234,00\n"
+    )
+
+    def test_el_logo_roto_se_reconoce_y_el_articulo_no_gana(self):
+        resultado = _parse_receipt_text(self.TEXTO_REAL)
+        assert resultado.provider_name == "BODEGA AURRERA"
+
+    def test_la_marca_con_la_b_tambien_se_reconoce(self):
+        texto = "BODEGA AURRERA (CUAUHTEMOC)\nTOTAL: 234.00\n"
+        assert _parse_receipt_text(texto).provider_name == "BODEGA AURRERA"
+
+    def test_un_articulo_con_tres_mayusculas_no_es_comercio(self):
+        """Contraprueba: sin la marca, `PANA C` no puede volver a ganar."""
+        texto = "PANA C\nARTICULO\nTOTAL: 234.00\n"
+        assert _parse_receipt_text(texto).provider_name == "Unknown Provider"
+
+    def test_un_encabezado_suelto_no_es_comercio(self):
+        """`CONCEPTOS` no estaba en FIELD_LABEL_RE: el plural si pasaba."""
+        texto = "CONCEPTOS\nPANA C\nTOTAL: 234.00\n"
+        assert _parse_receipt_text(texto).provider_name == "Unknown Provider"
 
 
 class TestExtraccionDeSubtotal:
