@@ -25,24 +25,79 @@ No es una plataforma corporativa ni un producto de IA genérico. El valor está 
 
 | Capa | Ubicación |
 |---|---|
-| API | `app/api/` — 10 routers bajo `/api/v1` |
+| API | `app/api/` — 15 routers bajo `/api/v1` (incluidos `caja_chica.py` y `duplicados.py`), más `app/routers/expenses.py` (carga por lote y directorio) |
 | Captura | `app/services/capture.py` → cascada de 5 escalones |
 | OCR local | `app/services/ocr.py` → Tesseract, lazy |
 | Escáner | `app/services/scan_service.py` → recorre `TICKETS_INPUT_DIR` |
 | Veredicto | `app/services/confidence_gate.py` → checks + umbrales |
 | Persistencia | `app/services/ticket_persistence.py` (la llama `app/api/tickets.py:_persist_extracted`) + `document_service.py` |
-| IA | `app/services/ai_client.py` (Ollama / OpenAI / Azure / local) |
+| IA | `app/services/ai_client.py` (Ollama / OpenAI / Azure / local) + `app/services/ia_asistida.py` (explicador de solo lectura) |
 | Auth | `app/core/security.py` (scrypt N=2\*\*17 + JWT HS256 escritos a mano, **sin PyJWT**) |
 | Esquema | `db/init.sql` + migraciones numeradas en `db/migrations/` |
 | Inventario | `app/services/inventario_service.py` → compras, kardex y stock |
 | Informe | `app/services/reporte_cierre.py` → cierre mensual (JSON + PDF) |
-| Front | `front/src/` — React 18 + Vite + TS + Tailwind, 9 páginas |
-| Tests | **1639** — 1243 unit, 396 integration, 2 skip |
+| Caja chica | `app/services/caja_chica_service.py` + `app/services/duplicados_service.py` → saldo atómico y huella fiscal |
+| Front | `front/src/` — React 18 + Vite + TS + Tailwind, 13 archivos de página (los nuevos son `CajaChica.tsx` y `Mantenimiento.tsx`) |
+| Tests | **2262**: **2261 passed, 1 skip** esperado en local (medido en el contenedor: **2250 passed, 1 skip, 11 fallos de entorno** — sin `git`, con las variables del shell y la `.env` con el reset encendido; los 11 pasan al corregir el entorno). Nuevas: 91 de CFDI, deducibilidad, SAT y copiloto. Comando local: `env -u SECRET_KEY -u POSTGRES_PASSWORD -u password_inicial TICKETS_SCAN_RESET_HABILITADO=false PYTHONPATH=. pytest tests/ -q` |
 
 ### Rutas que existen
-`/auth` · `/dashboard` · `/categorias` · `/companies` · `/tickets` · `/bank-transactions` · `/reconciliations` · `/scan` · `/inventario` · `/usuarios` · `/reports`
-Sin auth: solo `GET /health` y `POST /api/v1/auth/login`. `/health` **consulta la base**
+Las rutas del front son hashes y las decide `renderPage` en `App.tsx`: `#/dashboard` ·
+`#/companies` · `#/tickets` · `#/scan` · `#/review` · `#/spotcheck` · `#/bank` ·
+`#/reconciliations` · `#/cierre` · `#/cajachica` · `#/auditoria` · `#/mantenimiento`, además
+de la pantalla de acceso. Las páginas `categorias`, `expenses`, `inventario`, `usuarios`,
+`reports`, `sistema` y `duplicados` que se listaban aquí ya no se montan en `App.tsx`: sus
+datos se alcanzan desde otras pantallas o desde la API. Sin auth: solo `GET /health` y
+`POST /api/v1/auth/login`. `/health` **consulta la base**
 (ver *La app no levanta antes de que sus dependencias estén arriba*).
+
+## Modo agente y uso de Ollama local (Mac M3 · 16 GB RAM)
+
+- **Respuesta directa sin herramientas:** En saludos, preguntas de estado (`¿estás activo?`), dudas conceptuales o explicaciones donde no se pida leer/editar archivos ni ejecutar comandos, responde **directamente en texto normal** sin llamar a `shell`, `question` ni otras herramientas.
+- **Actuar antes de preguntar:** Si el objetivo, el archivo o el módulo están claros, lee lo mínimo necesario, aplica el cambio acotado y verifica. Usa `question` solo cuando haya ambigüedad real o dos caminos incompatibles con impacto en contrato/esquema.
+- **Un modelo pesado a la vez y contexto acotado:** En 16 GB de RAM unificada, evita tener varios modelos cargados en paralelo (`OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_KEEP_ALIVE=5m`) y mantén un contexto controlado (`num_ctx` 8192–16384 según la tarea) para evitar *swap* y esperas largas.
+- **Alcance quirúrgico por turno:** Trabaja por archivo, endpoint, esquema o componente a la vez. Evita pedir refactorizaciones masivas de todo el repo en un solo turno.
+- **Verificación acotada antes de la suite completa:** Tras editar un área, corre primero el test puntual o el `scripts/verify_*_mutations.py` / `npm run build` correspondiente antes de lanzar `pytest tests/ -q` completo.
+- **Sesión limpia al cambiar de tarea:** Abre sesión nueva en OpenCode al cambiar de módulo o cuando el historial acumule salidas largas para no saturar la ventana de contexto.
+
+
+### Las dos puertas de digitalización (ambas autenticadas)
+
+`POST /api/v1/expenses/upload-batch` (archivos del navegador) y
+`POST /api/v1/expenses/digitalizar-directorio` (ruta del servidor) son adaptadores
+sobre `procesar_archivo`: **no hay segundo lector**. Responden `ScanItemResponse` y
+`DigitalizacionDirectorioResponse`, con los datos del papel **junto** al veredicto
+del gate, no separados. `app/routers/expenses.py` era un router muerto con
+`folder_path` del cliente y dos TODO; arreglado y documentado en
+`docs/known-issues.md` §45.
+
+- Dedup por SHA-256 (`<sha>.<ext>`) en las dos puertas, no por nombre de archivo.
+- `SourceType.BULK` distingue la carga explícita del escaneo de carpeta.
+- El periodo cerrado se valida **dentro** del pipeline, tras leer la fecha y antes de
+  guardar; evento `OMITIDO` con `PERIODO_CERRADO: ...`. Quien firma el override sale
+  del token (`usuario.email`).
+- La ruta manual solo puede caer dentro de `TICKETS_INPUT_DIR` o
+  `TICKETS_SCAN_RUTAS_PERMITIDAS` (separadas por `os.pathsep`); `resolve()` antes de
+  `is_relative_to`, symlinks rechazados. `GET /scan/config` expone las raíces y las
+  extensiones para que el front no copie la lista.
+- `formatos` (bytes: `pdf`/`image`/`xml`) ≠ `origen` (quién leyó) ≠ `modelo_ia`.
+  Lo rechazado vuelve en `archivos_no_permitidos` con **nombre**, extensión y motivo.
+- Pantalla: `CargaPorLote` en `Scan.tsx`, una sola acción para archivos o directorio.
+  Front: `npm run build` y `npm run verify:lote` (18 comprobaciones sobre el HTML).
+
+**Sin empresa activa no se digitaliza, ni por curl.** El cerrojo vive en
+`guardia_de_permisos` (`app/core/deps.py`) y cubre `POST /scan/`,
+`POST /expenses/upload-batch`, `POST /expenses/digitalizar-directorio`,
+`POST /scan/files/{id}/reprocess` y `POST /tickets/extract-and-create`. Mira la
+**tabla** `companies`: una cuenta anterior a `0022` no tiene membresías y aun así
+no puede leer papel si no existe ninguna empresa activa. Medido: antes `POST
+/scan/` devolvía 200 con la carpeta vacía y sin crear tickets, que es peor que un
+error —el operador cree que digitalizó y el comprobante queda sin dueño. `GET
+/scan/config`, `/ocr`, `/ia` y `/stats` siguen contestando para poder decir qué
+falta. `POST /tickets/extract` es vista previa sin escritura y no se bloquea.
+Verificación: `tests/integration/test_digitalizacion_sin_empresa.py` (7) y
+`scripts/verify_digitalizacion_sin_empresa_mutations.py` (3 mutaciones, 3 mueren).
+
+
 
 ### Dos máquinas de estado — no las confundas
 
@@ -72,16 +127,30 @@ Solo se exporta lo que está en `SETTLED_STATUSES` (`enums.py:94-97`) = `AUTO_AP
 ## Comandos
 
 ```bash
-make up          # reconstruye imágenes y levanta (SIEMPRE usa este, no `docker compose up`)
+make up          # reconstruye, aplica migraciones pendientes y levanta (SIEMPRE usa este, no `docker compose up`)
 make logs        # seguir logs
 make stats       # RAM/CPU vs cuota por contenedor
 make clean       # ⚠️ borra volúmenes (BD y modelos)
 make prune       # limpia imágenes/cache, conserva datos
 
-python3 -m pytest tests/ -q           # 1507
+python3 -m pytest tests/ -q           # 2261 passed, 1 skip (ver nota de entorno en la tabla de arriba)
 python3 -m pytest tests/unit -q
 python3 -m pytest tests/integration -q
+
+cd front && npm run build             # tsc + vite: la puerta que sí sirve
+cd front && npm run verify:caja       # 16 comprobaciones sobre el HTML de CajaChica
+cd front && npm run verify:menu       # orden del menú y roles por empresa
+cd front && npm run verify:permisos   # HTML: viewer ve datos, no ve botones de firma
+cd front && npm run verify:mantenimiento # HTML de Mantenimiento y orden de headers
+cd front && npm run verify:categorias  # HTML: Editar ámbar y Dar de baja rojo, no `ghost`
+cd front && npm run verify:acciones    # un color por clase de acción en TODO el front
+cd front && npm run verify:fecha      # la fecha no se corre un día
 ```
+
+> `npm run verify` **sí** es puerta fiable: la etapa contra la API real es opt-in
+> y solo corre con `LOGIN_EMAIL` y `LOGIN_PASSWORD` (`docs/known-issues.md` §33).
+> Sin credenciales imprime `Contra la API real: OMITIDA` y pasa. `npm run lint` y
+> `npm run build` siguen siendo las dos puertas de compilación.
 
 > **`--import-mode=importlib` en `pytest.ini`, y por qué está.** Hay dos archivos
 > llamados `test_reporte_cierre.py`, uno en `unit/` y otro en `integration/`: los
@@ -90,6 +159,305 @@ python3 -m pytest tests/integration -q
 > colisionan y pytest aborta el collection entero. La alternativa clásica
 > (`__init__.py` en cada carpeta) cambiaría el layout de todo el árbol de tests por
 > un problema de un solo par de archivos.
+
+### Caja chica: el saldo es una decisión, y la huella fiscal es otra
+Antes de este trabajo existía **solo** `db/migrations/0021_caja_chica_y_huella_fiscal.sql`.
+La migración creaba las tablas y el índice, pero no había modelo, schema, servicio,
+router, pantalla ni un solo test: una base con tablas y un API que no sabía de ellas.
+Ahora el recorrido está completo: `schemas/caja_chica.py` → `caja_chica_service.py` →
+`api/caja_chica.py` → `front/src/pages/CajaChica.tsx`, con el espejo en `init.sql`
+para que una base nueva no nazca rota.
+
+**`saldo_actual` se mueve con `UPDATE ... WHERE saldo_actual + delta >= 0` en la
+misma transacción que el movimiento.** Dos gastos que leen el mismo saldo no pueden
+escribir dos filas y dejar la caja en negativo: si la fila no se actualizó, no se
+escribe el movimiento y se devuelve 409. En Postgres se toma `FOR UPDATE`; en SQLite
+(la suite) decide la condición del `WHERE`. La comprobación en Python no sustituye a
+la condición atómica: la acompaña para que el 409 diga qué pasó.
+
+**Los estados son `abierta` → `en_revision` → `cerrada`, y solo `en_revision` puede
+cerrarse.** `CierreCajaRequest.closed_at` es opcional: si no llega, el servicio
+estampa `utcnow()`; el formulario lo pide igual para que la persona vea qué instante
+declara. Una caja cerrada no acepta movimientos ni cambios. Los tipos son
+`apertura` · `reposicion` · `gasto_ticket` · `ajuste` · `cierre`. Un `ajuste` no
+tiene signo propio: `resta=true` es la única forma de restar. Una `reposicion` debe
+decir `origen_fondo`; con `banco`, `banco_nombre` es obligatorio desde el schema
+(`extra="forbid"`), no desde la buena intención del front. Quien **firma** cada
+movimiento (`created_by`) sale del token, nunca del cuerpo (regla 23);
+`responsable_id` no es una firma sino la persona a cuyo cargo queda la caja, y el
+front la toma de la sesión en vez de dejar que se escriba a mano.
+
+**`saldo_bajo_umbral` es `@computed_field` y usa `<=`.** Lo calcula el servidor y
+viaja en el JSON. El front lo lee; si lo calculara, dos clientes podrían defender
+umbrales distintos con el mismo saldo. Los importes son `Decimal` cuantizados con
+`ROUND_HALF_UP` y llegan al navegador como **texto**: `dinero()` los formatea, pero
+el navegador no suma ni redondea.
+
+**Dos huellas, dos preguntas.** `source_hash` / `sha256` responden «¿son los mismos
+bytes?»; la huella fiscal responde «¿es el mismo gasto?» (RFC + fecha + folio +
+total, normalizados). Dos fotos del mismo papel tienen bytes distintos. El índice
+`ix_tickets_company_fiscal_huella` incluye la empresa porque el mismo comprobante
+en dos empresas es legítimo. `buscar_duplicados_fiscales` consulta los **campos** del
+índice, no solo `hash_duplicado`: los tickets antiguos no lo traen y un falso
+negativo dejaría contar dos veces el papel sin aviso. Sin fecha o sin total no se
+afirma duplicado: un falso positivo que bloquea la carga cuesta más que un falso
+negativo que se reporta.
+
+**`total_conciliado_sin_duplicados` cuenta una unidad por huella**, y solo si esa
+unidad está conciliada; los tickets sin huella se cuentan por separado. Sumar todas
+las filas del resumen en el front duplicaría los reenvíos y además contaría tickets
+pendientes como gasto confirmado. El aviso y el total salen del servidor.
+
+`front/scripts/verificar_caja_en_pantalla.tsx` monta la pantalla con el JSON real y
+mira **el HTML**, no el retorno de las funciones: `tsc` pasa con un `undefined` en
+pantalla. Las tres defensas que verificó (aviso de umbral, total del backend y
+pestaña de duplicados) mueren al quitarlas. `pestanaInicial` existe solo para que
+`renderToStaticMarkup` pueda entrar en la pestaña sin simular un clic.
+
+### Multi-empresa y roles: la empresa activa se decide en la BD
+`db/migrations/0022_roles_y_empresa_activa.sql` crea `usuarios_empresas`
+(`user_id`, `company_id`, `rol`, `activo`) con PK compuesta y backfill de **admin en
+todas las empresas** para que aplicar la migración no deje a nadie sin acceso.
+No se reutilizan `perfil` ni `grupo`: son texto libre y no saben *en qué empresa*
+valen. Los roles son `owner` · `admin` · `accountant` · `operator`; el ámbito de
+`operator` se resuelve en el servicio (`cajas_chicas.responsable_id == usuario.id`),
+no en el router.
+
+**El rol no va en el JWT.** `GET /api/v1/auth/empresas` devuelve las membresías
+activas con su rol, leídas de la BD en cada petición; cambiar un rol surte efecto
+sin nuevo token, igual que `is_active` (regla 9). `GET /companies` sigue listando
+**todas** las empresas y por eso el front dejó de usarlo para decidir acceso.
+
+**El acceso se da en Mantenimiento → Roles por empresa**, no en la pantalla de
+empresas: `POST /usuarios/membresias` crea la fila en `usuarios_empresas` dentro de
+la empresa activa y `PATCH .../membresias/{id}` cambia el rol. Una cuenta puede
+tener membresías en **varias** empresas y `/auth/empresas` devuelve todas las
+suyas. Quien **crea** una empresa recibe membresía `owner` automáticamente en
+`create_company`: sin eso la empresa nueva no aparece en el selector de nadie,
+porque el front decide acceso con las membresías, no con `/companies`.
+
+**`X-Company-ID` es la empresa activa, y la valida el servidor.**
+`app/core/deps.py:empresa_activa` la comprueba contra las membresías: UUID inválido
+→ 400, sin membresía o empresa ajena → 403, sin header con varias empresas → 409,
+y un recurso de otra empresa → 404 (no 403: no se filtra la existencia ajena). Un
+`company_id` en el cuerpo o en la query distinto del activo → 409. El parámetro
+`company_id` se conserva como alias por compatibilidad, pero se compara, no se
+confía en él. Los routers de caja y duplicados llevan `Depends(empresa_activa)` a
+nivel de router.
+
+`front/src/contextos/Empresa.tsx` es el único sitio que elige. `api.ts` inyecta la
+cabecera **después** de los headers sueltos para que una pantalla no pueda
+sobrescribirla; Escáner, Tickets y Caja Chica muestran el mismo `AvisoSinEmpresa`
+cuando no hay elección. `App.tsx` usa el rol por empresa para no ofrecer Caja Chica
+a quien no puede entrar, pero esa es una comodidad: la autoridad sigue siendo el
+servicio. `npm run verify:empresa` monta el aviso en HTML y comprueba el orden de
+inyección y que ninguna pantalla vuelva a decidir `companyId` por su cuenta.
+
+**El tablero, la cola y el muestreo tampoco pueden elegir empresa por su cuenta.**
+Tres pantallas tenían su propio `useState('')` con el listado viejo de empresas y
+mandaban `?company_id=` aparte de la cabecera: al elegir la segunda empresa el
+servidor veía dos verdades y respondía 409 `El company_id no coincide con la
+empresa activa (X-Company-ID)`. Ahora las tres leen `empresaActiva` del contexto,
+llaman a `elegirEmpresa` y piden los datos sin `company_id` en la query; si no hay
+empresa, muestran `AvisoSinEmpresa` con cero datos en vez de un error. El
+verificador incluye las tres en la misma comprobación que Escáner, Tickets y
+Caja Chica. `bank_transactions` sigue la misma regla: solo se suben movimientos
+(fecha/concepto/importe); el banco **no** produce tickets ni datos de comprobantes,
+y la conciliación cruza los tickets contra esos movimientos por monto y fecha.
+
+**El tablero también necesitaba la empresa en el servidor (MEDIDO 2026-11-27).**
+Quitar el `?company_id=` del front dejó al `GET /dashboard/` leyendo solo la
+query: con `company_id=None` sumaba **las dos empresas**, y al cambiar de empresa
+en Inicio las cifras y el nombre no se movían. El front ya mandaba `X-Company-ID`;
+ahora el endpoint pide `EmpresaVisible` y hace `company_id = empresa or company_id`
+(compatibilidad con clientes viejos, sin ampliar el alcance). La respuesta lleva
+`company_id` y `company_name` **de la fila que mandó la cabecera**, y el tablero
+muestra el UUID con `title="Empresa dueña de estas cifras"`: el dato registrado
+dice a qué empresa pertenecen esos números, no solo el nombre elegido. El ID no
+se suplanta con la query: distinto da 409 en la guardia.
+
+**Y al recargar no se pierde la elección (MEDIDO 2026-11-27).** El efecto que
+sincroniza `fijarEmpresaActiva` corría en el primer render, cuando `empresas`
+todavía era `[]`: llamaba con `null` y **borraba el `localStorage`** donde estaba
+la empresa elegida. Después llegaba `/auth/empresas`, el tablero veía una empresa
+derived y pedía los datos, pero `fetchApi` ya no tenía cabecera: 409
+`Elija la empresa activa con la cabecera X-Company-ID` al refrescar. El proveedor
+arranca ahora con `cargando = Boolean(userId)` y no sincroniza hasta que la lista
+cargó; el `localStorage` sobrevive al recorrido. Cinco mutaciones, cinco mueren.
+Verificación: `tests/integration/test_dashboard_por_empresa.py` (2),
+`npm run verify:empresa` y `scripts/verify_dashboard_empresa_mutations.py` (5
+mutaciones; entra en `verificar_todas_las_mutaciones.py` por glob).
+
+**La corrida se atribuye a una entidad fiscal, y se dice antes de pulsar.**
+`CartelEmpresaEnDigitalizacion` aparece en las dos puertas de `Scan.tsx` (escáner
+de carpeta y `CargaPorLote`) con «Digitalizando en: X» y el RFC. Con más de una
+empresa activa ofrece un `<select>` que llama al **mismo** `elegirEmpresa` del
+contexto: no es un segundo sitio que decide, así que no puede pelearse con
+`X-Company-ID`. Sin empresa, o con la elegida anulada, no se pinta: el
+`AvisoSinEmpresa` ya dice el motivo y los botones de carga quedan deshabilitados,
+incluso si una lista de permisos vieja dijera que se puede crear. **Una sucursal no es una empresa**: la empresa
+es el RFC y sus sucursales comparten cierres, dedup e inventario. Si algún día hay
+que distinguirlas, se agrega un campo `sucursal` al ticket y se filtra en reportes;
+crear un `company_id` por sucursal partiría el kardex y dejaría contar dos veces el
+mismo comprobante. `npm run verify:empresa` monta el formulario con dos empresas
+y con una anulada, mira el HTML y comprueba que el cartel sigue a la elección y
+que la anulada no ofrece carga.
+
+### Bajar una empresa no es borrarla, y cerrar la última no es truco de interfaz
+
+`companies.estado` sustituye al booleano `activo`: **`activo` · `inactivo` ·
+`eliminado`**, con CHECK en `db/init.sql` y en `db/migrations/0029_estado_empresa.sql`.
+Un booleano no puede decir "pausa reversible" y "borrado lógico" a la vez. Las tres
+transiciones son rutas distintas (`POST /companies/{id}/desactivar`, `/activar`,
+`/eliminar`), y `DELETE /companies/{id}` es **alias del soft delete**, nunca un borrado
+de filas: las FK de Postgres son `ON DELETE CASCADE` y un `DELETE` se llevaba por delante
+tickets, banco, caja, inventario y cierres.
+
+**En pantalla `inactivo` se llama Anulada y la acción es Anular.** El valor de la BD no se
+renombró (no vale una migración para cambiar una etiqueta). Anular es la decisión
+correcta cuando la empresa tiene datos: conserva la evidencia, permite consultarla y se
+puede revertir. Eliminar es solo para la empresa vacía, y aun así es borrado lógico. La
+regla es del servidor: con datos, 409 que dice "Anule la empresa para conservar su
+evidencia"; el front no decide contando filas.
+
+**Anular pide una nota opcional.** `DesactivarEmpresaRequest.motivo` (máximo 500) se guarda
+en `companies.motivo_baja` junto con `bajada_en` y `bajada_por` (migración `0030`). Al
+reactivar se limpian las tres columnas; la auditoría conserva el motivo porque es un
+hecho, no un campo editable. `/auth/empresas` devuelve las anuladas con su `motivo_baja`
+y `permisos: ["leer"]`: el formulario de digitalización puede decir **por qué** no se
+puede usar esa empresa, en vez de un aviso genérico.
+
+**Los cerrojos viven en `app/services/empresas_service.py`, no solo en la base.**
+`datos_de_la_empresa()` cuenta las filas de trabajo (`TABLAS_DE_TRABAJO`); no cuentan
+`ticket_documents`, `compra_items`, `reconciliations` —son hijos— ni la auditoría suelta
+ni el catálogo sembrado al crear una empresa, porque entonces ninguna empresa podría
+eliminarse nunca. Con datos: **no se elimina, se anula**. Sin datos, si es la única
+activa y hay trabajo en el sistema, tampoco se desactiva: el sistema no se queda sin
+empresa donde trabajar. Una eliminada no se reactiva (`verificar_activar`).
+`empresas_con_datos()` y `puede_eliminarse()` exponen la misma decisión al listado: el
+botón dice **Anular** o **Eliminar** según lo que el servidor permita, no según un conteo
+en el navegador.
+
+**Una empresa anulada solo se consulta; no procesa ni se exporta.** La guardia global
+(`guardia_de_permisos`) y `empresa_activa` en `deps.py` distinguen la petición por ruta,
+no por verbo: una lectura acepta membresías `activo` o `inactivo`; una escritura,
+conciliación, cierre o exportación exige `activo` y responde 403
+`SIN_EMPRESA_ANULADA`. `POST /duplicados/buscar` es lectura aunque sea POST. Las
+cuentas **sin membresías** siguen viendo todo por compatibilidad con las anteriores
+a `0022`. La excepción es la recuperación —login, `GET /auth/empresas`, listar/crear/
+activar empresas— y existe `_es_recuperacion` en `deps.py`: sin esa lista el propio
+cerrojo dejaría encerrado a quien tiene que activar la empresa. El front lo dice con
+`AvisoSinEmpresa` —también dentro del formulario de digitalización— y muestra el
+`motivo_baja` declarado; la autoridad sigue siendo el servidor.
+
+**Las dos puertas se prueban aisladas.** Por HTTP la guardia y `empresa_activa` se
+tapan: si quitas una, la otra sigue devolviendo el 403 y el test da verde. Por eso
+`test_baja_de_empresas.py` las llama directamente con un `Request` de Starlette para
+que cada mutación muera por su motivo. La recuperación se prueba con la única empresa
+**eliminada**, no con la anulada: con una anulada hay membresía consultable y la guardia
+ni entra en la rama de recuperación.
+
+`GET /companies` muestra **solo activas** por omisión; `?incluir_inactivas=true` existe
+para reactivar. El front `(Companies.tsx)` muestra el `estado` que manda el servidor,
+tiene un check "Mostrar inactivas" y llama a `recargar()` del contexto de empresa tras
+cada cambio, para que la barra lateral vuelva a preguntar al servidor.
+
+Verificación: `tests/unit/test_empresas_service.py` y
+`tests/integration/test_baja_de_empresas.py` (30 entre los dos, con los cuatro
+endpoints, el bloqueo de lote/directorio/conciliación/PDF, la nota, los permisos
+reducidos y la recuperación), `scripts/verify_baja_empresas_mutations.py` (19
+mutaciones, las 19 mueren) y `npm run verify:empresa` (mira el HTML del aviso, incluso
+el del formulario de digitalización, y el cliente de API).
+La migración se aplicó con `env -u POSTGRES_PASSWORD -u SECRET_KEY make migrar MIGRAR_SI=1`:
+**el shell exporta esos secretos y Compose interpolated el valor del shell en vez del
+de `.env.local`**, así que sin `env -u` el `psql` del servicio dice "password
+authentication failed" aunque la contraseña del archivo sea la correcta. Es la misma
+trampa documentada para `OLLAMA_MODEL`, pero con secretos. Ver `known-issues.md` §54.
+
+### Mantenimiento: crear una cuenta y darle acceso son dos decisiones
+Antes no había pantalla para administrar cuentas: `Login.tsx` decía que las creaba quien
+tenía la base de datos, y `perfil` —texto libre— decidía qué se ofrecía en el menú. Ahora
+`front/src/pages/Mantenimiento.tsx` tiene dos pestañas, **Usuarios** y **Roles por empresa**,
+y solo la ofrece `owner`/`admin` de la empresa activa. La etiqueta del rol del pie de la barra
+lateral sigue siendo la existente (`Rol en esta empresa: ${rol}`): no se creó otra.
+
+`front/src/permisos.ts` es la única matriz `Page` × rol. `ORDEN_PAGINAS` sigue el flujo
+Inicio → Escáner → Tickets → Categorías → Cola → Muestreo → Banco → Conciliación → Caja chica →
+Cierre → Empresas → Auditoría → **Mantenimiento**. `App.tsx` filtra el menú con `paginasPermitidas(rol)`
+y la guardia de ruta alcanza también el hash escrito a mano; no hay un `rolPuedeCaja` suelto.
+`accountant` no ve Mantenimiento ni Caja chica; `operator` ve Inicio, Escáner, Tickets y su
+Caja chica. El menú es una comodidad: la autoridad la vuelve a leer el servidor en cada
+petición.
+
+El backend nuevo son cuatro rutas en `app/api/usuarios.py`: `GET/POST /usuarios/membresias`,
+`PATCH /usuarios/membresias/{id}` y `POST /usuarios/{id}/contrasena-admin`. Van **antes** de
+`/{usuario_id}` para que `membresias` no caiga en el placeholder UUID. Las escrituras piden
+`UsuarioVerificado` **y** `requiere_rol(owner, admin)`; `company_id` sale de `X-Company-ID`,
+nunca del cuerpo (`extra="forbid"`). `membresias_service` bloquea con 409 quitar o degradar al
+último `owner`/`admin` activo, y audita con `usuario_id` del token, `rol` de la empresa y
+`registro_afectado`. No hizo falta migración: `0022` ya crea `usuarios_empresas`.
+
+**El reset administrativo no es el cambio propio.** `POST /{id}/contrasena` sigue exigiendo la
+clave de la cuenta objetivo; un administrador no la conoce y no debe pedirla. La ruta nueva
+exige solo la clave del administrador (`X-Contrasena-Actual`) más su rol, y no guarda ni
+audita la clave nueva. En el front, `api.ts` inyecta ese header **después** de los headers
+sueltos y antes de la empresa, por el mismo motivo que `X-Company-ID`: una pantalla no puede
+decir por su cuenta que ya está verificada. La firma se pide en cada operación y no se guarda
+en `localStorage`. El reset revoca las sesiones **conocidas** (las que ya hicieron una petición y
+tienen fila en `sesiones_activas`); un token emitido antes del `jti` no se puede nombrar y sigue
+vivo hasta `exp`. El mensaje de la pantalla lo dice en vez de prometer una revocación total.
+
+Los endpoints antiguos de `/usuarios` se conservaron como estaban: ponerles `requiere_rol`
+rompía su contrato y sus pruebas. La autoridad nueva está en las rutas de Mantenimiento.
+`tests/integration/test_mantenimiento_roles.py` (16 pruebas) cubre el recorrido HTTP;
+`npm run verify:menu` y `npm run verify:mantenimiento` miran el HTML montado y el orden de
+cabeceras, no el retorno de una función. La colección de Insomnia se regeneró con las cuatro
+rutas (118 peticiones, 19 carpetas) y `RUTAS_CON_CONTRASENA` se amplió a mano: es una
+dependencia, y FastAPI no la declara en el OpenAPI.
+
+### Permisos por acción: `viewer` es de solo lectura también por curl
+Antes el rol decidía qué **pantalla** se veía, pero una pantalla oculta no es una ruta
+cerrada: con un token válido se podía aprobar, exportar o administrar con `curl`. Ahora
+`app/core/permisos.py` traduce el rol de la fila de `usuarios_empresas` a diez acciones
+(`leer`, `crear`, `editar`, `borrar`, `aprobar`, `conciliar`, `exportar`, `cerrar`,
+`administrar`, `auditar`), y `guardia_de_permisos()` en `app/core/deps.py` se instala en
+`PROTEGIDOS` a nivel de `api_router`: **un endpoint nuevo nace protegido**. `auth` queda
+fuera porque es la puerta que todavía no tiene token.
+
+**La acción no la decide el verbo HTTP.** `_permiso_de_la_peticion()` clasifica primero
+por ruta: un `POST /reconciliations/run` concilia, un `PATCH /tickets/{id}/review` firma,
+un `GET .../cierre-mensual.pdf` exporta, `POST /duplicados/buscar` **consulta** aunque
+sea POST. Si la guardia mirara solo el método, `operator` podría aprobar y exportar con
+las acciones que ya tiene de crear. El `X-Company-ID` basura da **400** en la guardia: sin
+eso, una cabecera inválida saltaba la comprobación en routers que no piden empresa activa.
+
+**Ningún rol existente pierde una acción.** `owner`/`admin` tienen todo; `accountant`
+todo menos `administrar`; `operator` `leer`/`crear`/`editar`/`cerrar`; el nuevo `viewer`
+solo `leer`. Un rol desconocido en la BD no se convierte en admin: `a_rol_de_empresa()` y
+`roles_validos()` lo descartan. Las cuentas **sin membresías** siguen sin bloquearse por
+compatibilidad con las anteriores a `0022`, igual que el backfill de admin. `GET
+/auth/empresas` devuelve los permisos calculados en el servidor y el front los usa
+**antes** que su matriz local: un `owner` con `permisos: ['leer']` no ve botones de
+escritura, aunque el rol diga otra cosa.
+
+`db/migrations/0024_rol_viewer_y_permisos.sql` amplía el `CHECK` y se refleja en
+`init.sql` (que además registro hasta `0023` que faltaba en el seed). El menú de
+`viewer` son solo consultas —Inicio, Tickets, Cola, Muestreo, Banco, Conciliación,
+Cierre y Auditoría— sin botones de aprobar/ejecutar/descargar; `cajachica` se añadió a
+`ORDEN_PAGINAS`, que antes la omitía. La autoridad sigue siendo el servidor: el front
+oculta por comodidad.
+
+Verificación: `tests/unit/test_permisos_por_accion.py` (38), `tests/integration/
+test_permisos_http.py` (12, con contraprueba de que `admin` sí entra), `npm run
+verify:menu`, `npm run verify:permisos` (HTML montado con contexto `viewer` real) y tres
+scripts de mutaciones: `verify_permisos_mutations.py` (12),
+`verify_permisos_http_mutations.py` (5) y `verify_permisos_front_mutations.py` (3).
+El alcance por RECURSO se mide aparte: `tests/integration/test_alcance_por_empresa.py`
+(9) y `scripts/verify_alcance_por_empresa_mutations.py` (14).
+Si al desplegar aparece un 500 con `relation ... does not exist`, la base está sin migrar:
+`bash scripts/migrar.sh --estado` y `make migrar MIGRAR_SI=1`. No se arregla relajando la
+guardia, porque entonces una escritura se aceptaría sin saber qué rol la firma.
+Ver `docs/known-issues.md` §50.
 
 ### El informe de cierre mensual — el documento que faltaba
 `app/services/reporte_cierre.py` + `app/api/reports.py` (`/api/v1/reports`).
@@ -165,19 +533,36 @@ python3 scripts/verify_reconciliation_mutations.py  # 18 mutaciones
 python3 scripts/verify_spot_check_mutations.py      # 20 mutaciones: muestreo
 python3 scripts/verify_reporte_mutations.py          # 17 mutaciones: informe de cierre + DDL
 python3 scripts/verify_vscode_mutations.py          # 18 mutaciones: superficie de confianza
+python3 scripts/verify_expenses_batch_mutations.py     # 7: lote autenticado + periodo + dedup
+python3 scripts/verify_expenses_directorio_mutations.py # 10: ruta, allowlist, nombres, formatos
+python3 scripts/verify_digitalizacion_sin_empresa_mutations.py # 3: cinco puertas cerradas sin empresa
 python3 scripts/verify_ocr_mutations.py             # 16 mutaciones: binarización + modelo de línea
 python3 scripts/verify_fecha_mutations.py           # 8 mutaciones: las reglas de fecha del parser
+python3 scripts/verify_proveedor_marca_mutations.py # 4: logo roto, articulo y encabezado como proveedor
+python3 scripts/verify_permisos_mutations.py        # 12: mapa y clasificacion por accion
+python3 scripts/verify_permisos_http_mutations.py   # 5: guardia HTTP, PDF, header, company_id declarado
+python3 scripts/verify_permisos_front_mutations.py  # 3: menu y botones del front
+python3 scripts/verify_alcance_por_empresa_mutations.py # 14: un id ajeno no cruza la empresa
+python3 scripts/verify_revocacion_mutations.py      # 10: esquema de revocacion y auditoria por empresa
+python3 scripts/verify_sesion_y_revocacion_mutations.py # 9: jti, revocacion HTTP, reloj deslizante
+python3 scripts/verify_sesion_front_mutations.py    # 4: logout real, borrado, 401 propio, token muerto
+python3 scripts/verify_modal_salida_mutations.py   # 4: confirmar, corrida viva, error de red, barra
+python3 scripts/verify_dashboard_empresa_mutations.py # 5: cabecera, dependencia, cliente, recarga y ID
+python3 scripts/verify_ia_asistida_mutations.py       # 6: numeros, flag, evidence, error, empresa y ruta
+python3 scripts/verify_registro_de_migraciones_mutations.py # 3: el seed nombra cada .sql
 python3 scripts/verify_postgres_inventario.py       # 17 defensas: kardex, firma, índices, signo
 ```
 
-Y los verificadores del front, que **no** corren con `npm run verify` porque ese
-tiene una etapa que falla siempre (ver §33):
+Y los verificadores del front, que sí corren con `npm run verify` (la etapa de red
+es opt-in desde §33):
 
 ```bash
 cd front
 npm run build                      # corre `tsc`: es la puerta que sí sirve
 npm run verify:aviso               # el aviso de formato, que salía en 8 de 8
 npm run verify:fecha               # la fecha corrida un día, en 3 pantallas
+npm run verify:sesion              # el logout llama al servidor con el token antes de borrarlo
+npm run verify:salida              # el boton Salir pregunta y no cierra con digitalizacion en curso
 ```
 
 > Las 3 del signo se pueden romper a proposito: revirtiendo `IF NEW.tipo = 'SALIDA'`
@@ -677,14 +1062,14 @@ atribuido a otra empresa **no se mueve**.
 **de la API viva**. No lo edites a mano: se pierde en la siguiente regeneración.
 
 ```bash
-make insomnia         # regenerar (74 peticiones, 10 carpetas)
+make insomnia         # regenerar (118 peticiones, 19 carpetas)
 make insomnia-check   # sale 1 si está desfasado — para cuando añades una ruta
 ```
 
 Por qué importa: la versión anterior estaba exportada del **2025-01-21** con 25 peticiones de
-las 52 que expone hoy, y —esto es lo que la hacía inútil— **sin un solo header `Authorization`**.
-Como `api_router.py` pone el token obligatorio a nivel de router, 51 de 52 rutas respondían 401.
-Un archivo que no sabe que hay rutas nuevas no avisa; por eso es generado.
+las que hoy expone la API, y —esto es lo que la hacía inútil— **sin un solo header
+`Authorization`**. Como `api_router.py` pone el token obligatorio a nivel de router, casi todas
+respondían 401. Un archivo que no sabe que hay rutas nuevas no avisa; por eso es generado.
 
 Cuatro cosas que el generador respeta y que no hay que romper al tocarlo:
 - **`password` y `contrasena_actual` salen vacías.** El archivo está versionado con remoto en
@@ -1233,7 +1618,7 @@ Lo que el modelo hace, y cada regla tiene su test:
 
 **`/health` NO comprueba el esquema.** `SELECT 1` pregunta *hay conexión*, no *está la base completa*. Una base sin `tickets` lo pasa y falla en todos los endpoints: por eso hay **dos** healthchecks y cada uno contesta una pregunta. `por_categoria` en el PDF lee `categoria`, que no existe en el JSON → ver `known-issues.md` §0.h.
 
-**El orden completo es `front → api → postgres`, y `make up` usa `--wait --wait-timeout 120`.** Sin `--wait`, `docker compose up -d` devuelve en cuanto los contenedores **existen**, y quien lo corre abre `localhost:3000` al segundo 2.
+**El orden completo es `front → api → migraciones → postgres`, y `make up` usa `--wait --wait-timeout 120`.** Sin `--wait`, `docker compose up -d` devuelve en cuanto los contenedores **existen**, y quien lo corre abre `localhost:3000` al segundo 2.
 
 **MEDIDO el 2026-11-04: el healthcheck de Postgres conectaba como `postgres` y el rol se llama `admin`.** `make up` moría en `Container expense_pgvector Error dependency postgres-reconciler failed to start`, con `expense_pgvector` en `Up (unhealthy)` y la API en `Created` sin llegar a arrancar. En el log, `FATAL: role "postgres" does not exist` cada 5 segundos.
 
@@ -1252,6 +1637,76 @@ Las dos mitades usan ahora `"$$POSTGRES_USER"` y `"$$POSTGRES_DB"`. El `$$` es e
 > Las otras dos no eran defensas rotas sino **tests que dejaron de ver la defensa**:
 > - `make up` creció `$(COMPOSE_FILES)` (multi-entorno) y `test_up_usa_wait` buscaba la cadena `"docker compose up"`, que ya no aparece nunca. La defensa (`--wait`) estaba puesta. El arreglo **no** fue relajar la comprobación a `"--wait" in linea` —eso daría verde con un `--wait` en un comentario— sino quitar `$(...)` de la línea antes de compararla (`_sin_variables`), y se comprobó que sigue muriendo si se quita el `--wait`.
 > - `test_init_sql_espeja_los_modelos` acusaba a `auditoria` de "tabla huerfana" cuando **el modelo existía** (`app/models/auditoria.py`, migración `0017_auditoria.sql`): la lista de tablas del test es una constante escrita a mano y nadie la actualizó. El síntoma era el inverso del que el archivo critica —una tabla si declarada y con el DDL presente, tratada como si no tuviera modelo— y un test que acusa de huérfana lo que tiene modelo hace lo que este archivo critica: **mentir sobre el esquema para que quien lo lea busque un problema que no está**.
+
+### Las migraciones se aplican al arrancar, no a mano (2026-11-20)
+
+`init.sql` corre **solo con el volumen vacío**. Una base existente se quedaba sin las columnas de una migración nueva: la base en vivo tenía `0019_lotes.sql`, `0020` y `0021` registradas pero no `0019_extraccion_multipaís_y_controles.sql`, y `GET /scan/files` moría con `column tickets.pais does not exist`. El Escáner mostraba `Error desconocido`. Aplicarlo con `psql` a mano arreglaba el contenedor, **no el proyecto**.
+
+La defensa es el servicio `migraciones` en `docker-compose.yml`: corre `scripts/migrar_auto.sh` contra Postgres y la API lo espera con `depends_on: service_completed_successfully` — el mismo patrón de `modelos`. Funciona con `make up` y con `docker compose up` directo. El script crea `schema_migrations` si no existe y aplica los `.sql` pendientes en orden; todas las migraciones son aditivas e idempotentes (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`). **El registro se escribe después del `psql -f`**: si falla, `set -e` sale con 1, la API no arranca y `make up` lo reporta.
+
+`scripts/migrar.sh` del host ya no aplica por su cuenta: para `--estado` consulta con el usuario de `.env` (antes decía `USUARIO="postgres"`, un rol inexistente) y para aplicar delega en el mismo servicio con `docker compose run --rm --no-deps migraciones`. **Una sola implementación del bucle**; dos copias divergen y la del arranque es la que nadie mira.
+
+> La validación del nombre de migración permite acentos a propósito: el archivo real se llama `0019_extraccion_multipaís_y_controles.sql`. Una validación ASCII la rechazó en la primera corrida, el servicio salió con 1 y `make up` no levantó. Sí se prohíben comillas y punto y coma, porque el nombre se pega al `INSERT`. Ver `tests/unit/test_arranque_por_healthcheck.py::TestLasMigracionesSeAplicanAlArrancar`.
+
+**El seed de `init.sql` nombra los archivos exactos, con `.sql`.** Medido el 2026-11-26: registraba `0020_auditoria_segura` sin sufijo y no registraba `0027_costo_del_kardex.sql`. Como las dos son idempotentes, el arranque seguía bien y el servicio las volvía a aplicar: el libro decía que se aplicó algo que no existe y callaba un archivo que sí existe. `test_el_seed_registra_cada_archivo_con_su_nombre_exacto` compara nombres, no números, y `scripts/verify_registro_de_migraciones_mutations.py` (3 mutaciones) comprueba que recortar o quitar un nombre muere.
+
+### Revocación y caducidad por inactividad: la sesión se cierra en el servidor
+
+`crear_token` emite `jti` y `get_current_user` lo comprueba **en cada petición**:
+consulta `tokens_revocados`, consulta o crea la fila de `sesiones_activas`, guarda
+el `jti` en `request.state.jti` para que el logout sepa qué token cerrar y hace
+`commit` de la actividad. Un token revocado da 401 en todos los routers
+protegidos, no solo en el que cerró la sesión. `logout` ya no es un aviso al
+navegador: `app/api/auth.py` revoca el token actual y el front `salir()` llama a
+`POST /auth/logout` **antes** de borrar el local storage. Un fallo de red no
+impide que la interfaz se cierre, pero tampoco puede fingir que el servidor revocó.
+
+La caducidad es **deslizante** y la mide el servidor desde `ultima_actividad`, no
+desde `emitida_at`: con `SESSION_IDLE_MINUTES=30` (0 la desactiva), una petición
+reciente renueva la ventana. Al vencer, la fila **no se borra ni se actualiza**:
+borrarla permitiría que la petición siguiente la creara de nuevo y el token
+volvería a servir sin que nadie hubiera entrado. Un token que ya caducó
+localmente ni se manda. Las operaciones largas no se cortan a mitad: la guardia
+autentica la petición al empezar y la deja terminar; el `catch` del front no
+apaga el canal de progreso. Un 401 del propio logout no dispara el aviso de
+"no se guardó nada": es el resultado que se buscaba.
+
+Los tokens firmados **antes del `jti` siguen valiendo hasta `exp`**. No se
+revocan ni tienen ventana deslizante porque no hay valor que nombrar; forzar su
+caducidad habría dejado sin token a quien estaba trabajando durante el despliegue.
+Es compatibilidad consciente, no descuido, y la pantalla de reset lo dice.
+
+`0025_tokens_revocados.sql` es **append-only por trigger**, igual que `auditoria`:
+borrar una fila reviviría un token robado. La FK es `ON DELETE RESTRICT`, no
+`CASCADE`: una revocación no se lleva por delante aunque la cuenta se dé de baja.
+Los motivos son `logout`, `cambio_contrasena`, `reset_administrativo` y
+`baja_cuenta`, repetidos en `MOTIVOS_REVOCACION` y en un `CHECK` de la base.
+`revocar_sesiones_de_usuario` cubre solo las sesiones **conocidas**: un token
+emitido pero nunca usado no tiene fila y no se puede nombrar.
+
+`0026_auditoria_company_id.sql` deja `company_id` nullable y **sin backfill**: la
+tabla es append-only desde `0020`, y rellenar el histórico con `UPDATE` revienta.
+`NULL` en una fila antigua significa **"no se registró"**, no "todas las
+empresas". La exportación futura tiene que decir cuántas filas se omitieron.
+
+`0028_sesiones_activas.sql` guarda `jti`, `user_id`, `emitida_at`, `expira_at` y
+`ultima_actividad`. `init.sql` espeja las tres migraciones (DDL, índices,
+triggers y registro en `schema_migrations`). Verificación:
+`tests/integration/test_sesion_y_revocacion.py`,
+`scripts/verify_sesion_y_revocacion_mutations.py` (9),
+`scripts/verify_sesion_front_mutations.py` (4), `npm run verify:sesion` y
+`scripts/verify_revocacion_mutations.py` (10). Ver `docs/known-issues.md` §51.
+
+**Salir pregunta, y no se puede salir durante una digitalización.** El botón de
+la barra abre `ModalSalir`: `cerrarSesion()` no se llama hasta que la persona
+confirma. Antes de habilitar el botón se pregunta `GET /scan/runs`, porque el
+trabajo sigue en el servidor aunque el navegador se cierre (el caso del 504 de
+nginx). `en_curso` no se adivina de un spinner local: otra pestaña puede estar
+escaneando. Si hay corrida viva, si la comprobación falla o si aún está en curso
+la petición, **Salir queda deshabilitado** y se ofrece «Volver a comprobar»;
+«Cancelar» sigue funcionando siempre. `salir()` no se tocó: al confirmar revoca
+el token en el servidor y borra el local en `finally`. Ver
+`docs/known-issues.md` §59.
 
 ### La foto que se contradice a sí misma se relee (MEDIDO 2026-10-15)
 `IMAGENES_VISION_PRIMERO=false` y `ESCALAR_A_IA_SIN_LINEAS=false` en el `.env`
@@ -1310,10 +1765,96 @@ decodifica el XML y le pasa el texto a la cascada de texto con `ConfidenceSource
 las reglas leen el XML y, si no alcanzan, se pregunta al modelo; `exigir_items=True`
 porque un comprobante en texto digital tambien puede tener conceptos.
 
-**Lo que NO se hizo en este sub-paso:** la extraccion de los campos del CFDI
-(Comprobante / Conceptos) con regex estructurado. Se dejo para los sub-pasos siguientes:
-hasta que el parser conozca las etiquetas del CFDI, leer el XML crudo con el vocabulario de
-casillas (`RFC:`, `TOTAL:`) es el primer paso y ya corre.
+**Sub-paso 2 (2026-12-01): el CFDI 4.0 tiene parser propio.** `app/services/cfdi_parser.py`
+usa `defusedxml`, no `xml.etree` pelado: un CFDI es un archivo que llega de fuera y
+`ElementTree` expande entidades externas (XXE) y acepta bombas de expansion (Billion
+Laughs). `defusedxml` rechaza las dos antes de que el arbol exista. El parser extrae
+`uuid`, `rfc_emisor`, `rfc_receptor`, `regimen_fiscal`, `uso_cfdi`, `metodo_pago`,
+`forma_pago`, `fecha`, `subtotal`, `iva`, `ieps`, `retenciones`, `total` y `conceptos`
+(incluido `ClaveProdServ`, que es lo que distingue una gasolina de un articulo cuando la
+descripcion viene abreviada). Los importes son `Decimal` cuantizados `ROUND_HALF_UP`;
+no hay un solo `float`.
+
+**El XML no pasa por OCR ni por el modelo, y se nota en el origen.** `capture._desde_cfdi`
+mapea el `CFDI` a `TicketExtractionResult` con `confidence=1.0` y
+`confidence_source=ConfidenceSource.XML`. La pregunta "¿este ticket tiene CFDI?" se
+responde con `uuid_fiscal is not None`, **no** con `confidence_source`: un XML que no es
+CFDI cae a la cascada de texto y conserva `origen=xml`, pero no tiene UUID y no puede
+contar como factura.
+
+**La deducibilidad es una decision determinista y vive fuera del gate**
+(`app/services/deducibilidad_mx.py`). Tres reglas, y ninguna la decide un modelo:
+un pago en efectivo (`forma_pago == "01"`) con total **estrictamente mayor** a
+`$2,000.00` no es deducible; una gasolina pagada en efectivo no lo es a ningun monto
+(primero `ClaveProdServ` con prefijo `151015`, y solo si falta, palabras de combustible en
+la descripcion); un ticket sin XML/CFDI queda en `PENDIENTE_FACTURA`, que no es "no
+deducible" sino "todavia no se puede afirmar". El borde es exacto: `2000.00` si deduce,
+`2000.01` no. Una `forma_pago` ausente **no** se asume efectivo: se dice lo que el papel
+sostiene.
+
+**La persistencia y el reporte cierran la cadena.** `ticket_persistence` calcula
+`evaluar_deducibilidad(...)` y escribe `uuid_fiscal`, `uso_cfdi`, `metodo_pago_sat`,
+`forma_pago_sat` y `estado_deducibilidad` (migracion `0032_cfdi_y_deducibilidad.sql` y su
+espejo en `init.sql`, con `CHECK` de estados y dos indices:
+`ix_tickets_pendientes_factura`, `ix_tickets_uuid_fiscal`).
+`GET /api/v1/reports/pendientes-facturar?periodo=YYYY-MM` devuelve los tickets del periodo
+sin XML, con monto e IVA en riesgo, filtrados por `X-Company-ID`; el periodo invalido es
+422, no una lista vacia. `TicketResponse` expone los cinco campos para que el front no
+tenga que adivinar.
+
+### El escudo del SAT: dos preguntas, dos velocidades, y el gate no hace red
+`app/services/sat_validator.py` separa **hechos** de **decision**. Hechos: ¿el RFC del
+emisor esta en la lista 69-B (EFOS)? ¿el CFDI sigue vigente? Decision: el gate recibe
+`sat_errors` ya calculados y los trata como fallos de validacion. El gate **no** llama a
+la red: un timeout dentro de `decide_status` convertiria una caida del SAT en un escaneo
+colgado.
+
+- La lista 69-B es local y determinista. `SAT_EFOS_PATH` vacio significa **lista vacia**,
+  no "todos son EFOS": un archivo ausente no puede inventar acusaciones.
+- El estado del CFDI se consulta con `SAT_CFDI_STATUS_URL` y timeout
+  (`SAT_CFDI_STATUS_TIMEOUT`). URL vacia significa **no preguntar**, y el estado queda
+  `DESCONOCIDO`, nunca `VIGENTE`.
+- `DESCONOCIDO` **no** impide guardar ni conciliar, pero impide `AUTO_APROBADO` en un
+  ticket que trae `uuid_fiscal` (`cfdi_status_no_verificado`). En un ticket sin CFDI no
+  hay pregunta que hacer y no bloquea.
+- Un RFC en 69-B (`rfc_en_lista_69b`) o un CFDI cancelado (`cfdi_cancelado`) es un fallo
+  critico: nunca `AUTO_APROBADO`.
+- `gate_manual_ticket` **no** recibe `sat_errors` a proposito: una persona que aprueba con
+  el papel en la mano es la respuesta, no el automatismo que el escudo detiene.
+- `SAT_VALIDACION_HABILITADA=false` apaga el escudo y no bloquea nada. Es una bandera de
+  configuracion, no un estado que se deduce de que la lista este vacia.
+
+`ticket_persistence.persistir_extraccion` y `scan_service._actualizar_ticket` calculan el
+riesgo **antes** de `gate_ticket` y le pasan `errores_de_validacion(...)`; el segundo
+tambien reescribe los campos fiscales y la deducibilidad al releer un archivo.
+
+### El copiloto contable: el modelo redacta, el servidor elige la consulta
+`POST /api/v1/ia/consultar` (`app/api/copiloto.py` +
+`app/services/copiloto.py`). El modelo **no** escribe SQL y no elige libremente que se
+consulta: `elegir_consulta` mapea palabras clave a una lista cerrada (`CONSULTAS`) y cada
+consulta lleva `company_id` desde `_condiciones_base`, junto con el filtro de
+`ExtractionStatus.RECHAZADO` y el rango de fechas. La empresa sale de `X-Company-ID`, nunca
+del cuerpo (`extra="forbid"`); un `company_id` en el JSON es 422.
+
+- El periodo se resuelve en el servidor (`este mes`, `mes pasado`, etc.) y un
+  `YYYY-MM` invalido es 422.
+- Una pregunta que no se entiende devuelve **200** con `estado="no_entendida"` y la lista
+  de lo que si se puede preguntar, no un 422: el cliente no mando un dato invalido, hizo
+  una pregunta que el catalogo no cubre.
+- Los numeros que el modelo cita se verifican contra los datos calculados con
+  `_numeros_de` (la misma normalizacion de `ia_asistida`). Si inventa uno, `estado="descartada"`
+  y la respuesta viaja vacia.
+- Sin IA o con el modelo caido, `estado="no_disponible"` **conserva los datos calculados**:
+  el valor del copiloto no es el texto, es la consulta parametrizada y filtrada.
+- Es de solo lectura: `_RUTAS_DE_SOLO_LECTURA` incluye `/api/v1/ia/consultar`, asi que
+  `viewer` puede preguntar aunque sea POST. La autoridad sigue siendo el servidor.
+
+Verificacion: `tests/unit/test_cfdi_parser.py`, `tests/unit/test_capture_cfdi.py`,
+`tests/unit/test_deducibilidad_mx.py`, `tests/unit/test_sat_validator.py`,
+`tests/unit/test_copiloto.py`, `tests/integration/test_copiloto_api.py` y
+`tests/integration/test_reporte_pendientes_facturar.py` (**91 pruebas** entre los siete).
+La coleccion de Insomnia se regenero con las dos rutas nuevas y ahora tiene **134
+peticiones en 23 carpetas** (carpeta nueva: Copiloto).
 
 ### El sufijo legal no es basura (MEDIDO 2026-11-01, P0 cerrado)
 
@@ -1508,6 +2049,68 @@ docker compose exec expense-api python scripts/verify_postgres_inventario.py \
 El puerto `5432`, no `5434`: el `5434` es el mapeo al **host**, y desde el contenedor
 Postgres se llama por su nombre de servicio. Por eso el script no trae la URL buena por
 omisión y el mensaje de error lo dice.
+
+---
+
+## Las defensas son una puerta de CI, y el Escáner cuenta duplicados
+
+`scripts/verificar_todas_las_mutaciones.py` descubre por glob los 25
+`scripts/verify_*_mutations.py` y los corre **en secuencial**: cada verificador
+escribe el archivo original, corre los tests y lo restaura. Los tres nuevos de
+esta ronda incluyen uno de front, que muta `auth.ts` y corre
+`npm run verify:sesion`; no por eso deja de ser la misma puerta. Falla por código
+de salida o por marcas de mutación no aplicada (`NO PROBADA`, `OBSOLETA`). Añadir un verificador nuevo
+entra en la corrida sin tocar listas. La misma puerta se llama con
+`make verificar-defensas` y en `.github/workflows/defensas.yml` (push/PR).
+
+Un verificador desactualizado es deuda, no verde: en la línea base de 22, tres
+estaban en rojo por patrones movidos, no por defensas rotas. Dos mutaciones que
+no podían cambiar el veredicto (la entrada repetida de `tickets_router` y la
+comprobación de empresa ya cubierta por la guardia global) se retiraron o se
+aislaron del guardia en el test en vez de contarse como verificadas.
+
+`GET /scan/stats` expone `archivos_duplicados` **desde `por_estado[DUPLICADO]`**,
+la misma consulta que ya usa la pantalla. `PanelStats` lo muestra al lado de
+Con error y Sin ticket. El estado, no la acción del feed: un OMITIDO por falta
+de empresa también sale con `accion="OMITIDO"` y no es una copia.
+
+---
+
+## Paginación, orden y catálogo de cuentas (2026-11-28)
+
+Diez filas por petición. `POR_PAGINA` vive en `front/src/components/ui.tsx` y lo usa la paginación compartida; el front pide siempre `skip=pagina*10&limit=10` y lee el total de `X-Total-Count`. El total lo calcula el servidor con **la misma cláusula WHERE** que la consulta paginada: contar lo que vino en la página diría «1 de 1» aunque hubiera 200 filas. `app/main.py` expone el header, o el navegador lo descarta.
+
+El orden **no se hace en el navegador**: ordenar la página actual deja el resto en otro orden. La columna y la dirección viajan en la URL y `app/core/orden.py` las resuelve con un mapa explícito por endpoint, antes de `OFFSET/LIMIT`. Una columna o dirección desconocida da **422**, no se pega al SQL. Hoy cubre `GET /tickets/`, `GET /tipos-gasto` y `GET /bank-transactions/`; las demás tablas siguen con su contrato anterior y no deben anunciarse como paginadas hasta tener el mismo par.
+
+`Categorias.tsx` es el mantenedor del catálogo `tipos_gasto` y solo lo ofrecen `owner`/`admin`. `POST`/`PATCH` del catálogo cuentan como `ADMINISTRAR` en la guardia (`app/core/deps.py`): un `operator` puede crear tickets y elegir una cuenta, pero no inventar la clasificación. Asignar una cuenta a un ticket sigue siendo `EDITAR`.
+
+`tickets.tipo_gasto_id` es la verdad; `tickets.category` es la etiqueta copiada que leen los reportes viejos. En alta y `PATCH` el router resuelve el ID **dentro de la empresa activa**, exige que esté activo y escribe `category = tipo.clave`. Mandar `null` desclasifica y limpia la etiqueta; mandar texto inventado o un ID ajeno no puede contradecir la fila. El buscador del desplegable filtra por `nombre`/`clave` en la BD (`q`) en vez de traer el catálogo entero al navegador, y la opción ya asignada se conserva aunque no aparezca en esa búsqueda.
+
+Los encabezados de `Table` son `bg-slate-100` con borde y texto `slate-700`: suficiente contraste para distinguirlos del cuerpo sin el bloque oscuro que rompía la paleta.
+
+**Las acciones de una fila son botones con color, no palabras sueltas.** `Editar` y `Dar de baja` estaban en `variant="ghost"` (`bg-transparent`, texto gris): dentro de una columna de acciones eso deja dos textos que se leen como un dato más de la fila y no dicen cuál cambia el registro y cuál lo retira. Ahora usan las variantes que ya existían en `Button` —`edit` (ámbar) y `danger` (rojo)— y lo mismo en `Tickets.tsx` para `Editar`. **El color no se elige en la pantalla: lo decide `components/BotonAccion.tsx`** (`VARIANTE_DE_ACCION`), igual que los roles viven en `permisos.ts`; `Editar`/`Corregir` → ámbar, `Eliminar`/`Dar de baja`/`Anular`/`Descartar` → rojo, `Activar`/`Reactivar` → verde, `Cancelar` → gris. `npm run verify:acciones` mide el HTML del mapa **y** recorre el fuente para que ninguna pantalla vuelva a pintar una de esas acciones con `<Button>` y su color a mano — que es cómo el mismo "Anular" salía gris en una fila y rojo en su modal. La baja solo se ofrece sobre una cuenta sin gastos ni productos, porque retirarla dejaría un cierre apuntando a una cuenta cerrada. `npm run verify:categorias` monta la pantalla con `itemsIniciales`/`totalInicial` (el mismo patrón que `Mantenimiento` y `Cierre`: `renderToStaticMarkup` no corre `useEffect`) y mira **las etiquetas renderizadas**: que sean `<button>` y que lleven `bg-amber-500` / `bg-red-600`. Revertir cualquiera a `ghost` lo mata, comprobado.
+
+Verificación: `tests/integration/test_paginacion_tickets.py` (6), `tests/integration/test_tipos_gasto_api.py` (19), `npm run build`, `npm run verify:categorias` (9), `npm run verify` y `make insomnia-check` (122 peticiones, 20 carpetas). Suite completa: **2112 passed, 1 skipped**.
+
+---
+
+## Estados de cuenta: catálogo, preview firmado y firma humana
+
+Los movimientos bancarios ya no se importan como texto suelto. `bancos` es global (nombre único + alias) y `cuentas_bancarias` es por empresa, con baja lógica; la lectura vive en `app/services/estado_cuenta_service.py` y los endpoints en `app/api/estados_cuenta.py` y `app/api/bancos.py`, ambos con `empresa_activa` a nivel de router.
+
+**Antes de parsear se responde quién emite el estado y de qué cuenta es.** Banco no registrado/inactivo, varios bancos en la cabecera, o cuenta ajena al banco/empresa → `400` y ninguna fila escrita. El banco se mira solo en `CABECERA_LINEAS`: un concepto que diga `BBVA` en la fila 200 no identifica el documento. Los dígitos se comparan por línea y con bordes, para que los 10 dígitos de una cuenta dentro de un folio de 20 no sean coincidencia fuerte.
+
+**El servidor propone; la persona elige y firma.** Coincidencia fuerte es número completo o CLABE; débil es últimos 4. Con varios candidatos el preview devuelve el primero con `seleccion_requerida=true`; elegir otro vuelve a pedir preview con `cuenta_id` y se firma un token nuevo. `POST /confirmar` **no acepta `cuenta_id`**: cuenta, fuente, confianza, hash e índices salen del preview token HMAC (30 min) atado a la empresa. Últimos 4 exige `cuenta_confirmada=true`. Una fila corregida pierde `confianza` y lleva `revisada_por` del token.
+
+**Minimización.** El PDF se lee local (`pdfplumber`/Tesseract, sin IA remota); ni la respuesta ni el catálogo devuelven número completo ni CLABE, solo máscaras; no se devuelve `raw_text`. La pantalla `BankTransactions.tsx` muestra los candidatos, permite excluir filas marcadas para revisión y corregir fecha/importe/concepto/referencia antes de confirmar. No hay saldo bancario: el cruce sigue siendo por monto y fecha.
+
+**El catálogo se corrige desde la pantalla, y el número de cuenta también.** Antes `BankTransactions.tsx` solo registraba bancos y cuentas: un typo en el número obligaba a crear otra cuenta y dejar la vieja apuntando a los movimientos ya importados. Ahora cada fila de banco y de cuenta lleva `Editar` (ámbar), `Dar de baja` (rojo) o `Reactivar` (verde) con `BotonAccion`, y el mismo modal registra y edita. `PATCH /bancos/cuentas/{id}` acepta `numero_cuenta` y **recalcula `ultimos4`** en el servicio: es lo que el lector compara contra el documento cuando no viene el número completo, así que dejar el viejo produce una cuenta con dos identidades que ya no coincide con nada. `banco_id` **no** es corregible (mover una cuenta de banco es registrar otra), y un número ya registrado en la empresa responde `409`, no un 500 de la restricción única. El formulario de edición deja el número y la CLABE en blanco a propósito —el servidor solo devuelve máscaras— y "dejar en blanco" significa conservar, no borrar. `GET /bancos?incluir_inactivos=true` y `GET /bancos/cuentas?incluir_inactivas=true` se piden con `true` para que una baja se pueda deshacer sin tocar la base.
+
+Verificación: `tests/unit/test_estado_cuenta.py` (19), `tests/integration/test_estados_cuenta_api.py` (22), `npm run build`, `npm run verify` y `make insomnia-check`. La colección se regeneró: **132 peticiones en 22 carpetas** (dos nuevas: Bancos y cuentas, Estados de cuenta); las rutas nuevas no piden `X-Contrasena-Actual`, así que `RUTAS_CON_CONTRASENA` no cambió. La restricción única de cuenta está en el modelo **y** en `init.sql`/migración: sin ella SQLite aceptaba duplicados que Postgres rechaza.
+
+**MEDIDO el 2026-11-29: registrar una cuenta daba 422 y no se veía por qué.** El `<select>` de banco no tenía opción vacía: el estado arrancaba en `''`, el navegador mostraba el primer banco como elegido y el formulario se enviaba con `banco_id=''` — `uuid_parsing`, longitud 0. Y el `catch` pintaba el mensaje en el banner de la página, **detrás del overlay `z-50` del modal**: el operador veía el modal sin cambio y la consola sola. Dos defensas, porque una no basta: (1) opción vacía `Seleccione un banco` **antes** de los bancos, con `required` en el `<select>`; (2) `validarCuenta()` dice los cuatro 422 del schema antes de gastar la petición, y `AvisoErrorDelModal` pinta el error **dentro** del formulario. El servidor sigue siendo la autoridad: el front solo evita un viaje que ya sabe que va a fallar. Verificación: `npm run verify:bancos` (17 comprobaciones sobre el HTML del formulario real, no sobre el retorno de una función) y `scripts/verify_mantenedor_bancos_mutations.py` (7 mutaciones, las 7 mueren, tres de ellas sobre la edición: exigir el número que no se puede precargar, mover la cuenta de banco y perder el "vacío conserva" — la de `required` sobrevivió hasta que se miró solo el fragmento del `<select>`, porque los `Input` también llevan `required`).
+
+**MEDIDO el 2026-11-29 con `Estado de cuenta (3).pdf` de descargas.** El `400` decía que no reconocía al banco aunque el papel sí es Banamex: `MiCuenta` en la línea 5 y `Banamex` en la **36**, y la ventana vieja miraba solo 30. El emisor se lee ahora en `BANCO_CABECERA_LINEAS = 50` (`cabecera_para_banco`); la cuenta sigue en `CABECERA_LINEAS = 30`, porque un precio suelto `5,634` en la letra pequeña no puede volverse últimos 4. El error pasó a la pregunta correcta: el documento nombra la cuenta terminada en `8849` (CLABE `8496`) y la registrada termina en `5634` — hay que registrar esa cuenta antes de leer el estado. Verificación: `scripts/verify_estado_cuenta_mutations.py` (4 mutaciones, las 4 mueren; la cuarta es que corregir el número deje los últimos 4 viejos).
 
 ---
 
@@ -1750,6 +2353,25 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
   una línea) y el ticket sale **vacío con la confianza más alta de la cascada**. Es
   el fallo más caro de este trabajo y no se manifiesta como error.
 
+- **El encabezado de conceptos no es el proveedor.** En tres CFDI reales el
+  tablero mostraba `ClaveProd Cant Unidad Descripción P. Unitario Importe` como
+  proveedor principal: la primera línea traía la razón social seguida de
+  "FACTURA ELECTRÓNICA (CFDI 4.0)" y se descartaba entera por el boilerplate.
+  `parser_service.py` poda el sufijo del tipo de documento antes de decidir y
+  descarta la fila de encabezados por su forma completa. `top_proveedores` solo
+  lee `provider_name`: un proveedor mal leído se ve en Inicio, no en la cola.
+  Ver `docs/known-issues.md` §58.
+
+- **El logo roto gana sobre el artículo leído.** En un ticket de Bodega Aurrera
+  el OCR devolvió `“odegaAurrera AN` (sin la B) y más abajo `PANA C`. El logo no
+  pasaba los filtros de nombre y el artículo sí, por tener tres mayúsculas: el
+  gasto se atribuía a un producto. `parser_service.py` busca las marcas impresas
+  **antes** que el candidato genérico, y rechaza los fragmentos de una palabra
+  larga seguida de una sola letra. No se inventa la sucursal ni se corrige el
+  texto: solo se nombra la cadena que el papel sostiene. Verificación:
+  `tests/unit/test_parser_service.py::TestLaMarcaImpresaGanaSobreElArticulo` y
+  `scripts/verify_proveedor_marca_mutations.py` (4 mutaciones, 4 mueren).
+
 - **El piso de caracteres del OCR es 60, no 120.** Un comprobante mínimo real
   (proveedor, RFC, fecha, subtotal, IVA, total) son 112 caracteres; con 120 se
   rechazaban tickets válidos y cada foto iba a vision a pagar un modelo.
@@ -1817,6 +2439,20 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
   con el feed real y mira **el texto que sale**, no que compile: `tsc` pasa con un
   `undefined` en pantalla. Va en `npm run verify` — ojo, ese comando **hoy falla por
   otra cosa**, ver `docs/known-issues.md` §33.
+  **Un duplicado no es un `OMITIDO` cualquiera, aunque se reporte con
+  `accion="OMITIDO"`.** El hecho está en `scan_files.status == DUPLICADO`; un
+  OMITIDO por falta de empresa también sale `OMITIDO` y no es una copia. Derivar
+  `es_duplicado` de la acción pintaba las copias como "omitido" y los omitidos
+  reales como copias. El feed lleva ahora `detalle` con la **ruta del archivo
+  original** y `Corrida.duplicados` cuenta las copias aparte de `con_ticket` y
+  `con_error`: una copia no crea gasto, no falló y no se volvió a leer. El contador
+  se incrementa al escribir el feed, antes del recorte de `MAX_PROCESADOS`, para
+  que cuente duplicados de la corrida y no filas visibles. El importe de esa fila
+  sigue siendo del **ticket original**, no de una lectura nueva, por eso va con
+  "no crea ticket ni suma gasto". **El guardia de archivado mira `status`, no
+  `accion`**: con `accion="OMITIDO"` la copia entraba en el retiro de la entrada y
+  el motivo de bandeja sobrescribía la ruta del original. Ver
+  `docs/known-issues.md` §31.bis.
 
 - **El código del motivo del gate se muestra en inglés, a propósito.**
   `total_not_positive`, `subtotal_plus_tax_mismatch`: son los mismos strings que
@@ -1969,34 +2605,41 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
 - **`analitica.py` y `hallazgos.py` son servicios, no routers.** No aparecer en
   `api_router.py` es lo correcto: se invocan desde `app/api/dashboard.py:52` y
   `dashboard.py:368`, y ese router sí está montado. Lo que sí conviene verificar es lo
-  contrario — que un módulo de `services/` tenga a alguien que lo llame. `VendorNormalizer`
-  es el contraejemplo: está instanciado en `ai_client.py:355` y su único caller es el
-  `pipeline.py` muerto.
+  contrario — que un módulo de `services/` tenga a alguien que lo llame.
+  `VendorNormalizer` era el contraejemplo (instanciado en `ai_client.py`, con un
+  único caller en el `pipeline.py` muerto): los dos se borraron junto con
+  `rapidfuzz`. No lo resucites para "arreglar" el dashboard de proveedores.
 
-- **No hay multi-tenancy.** `get_current_user` no recibe `company_id` ni hay scoping por empresa:
-  cualquier usuario autenticado lee y escribe empresas ajenas pasando un `company_id` arbitrario.
-  Es correcto para "una máquina, un contador" y **no** lo es para multiusuario. Por eso
-  cada servicio que toca datos de empresa compara el `company_id` **dentro del servicio**
-  (`asignar_producto`, `registrar_movimiento`, y el `PATCH` de producto): es la última
-  línea antes de que un dato de una acabe en el kardex de otra.
+- **No hay multi-tenancy en `get_current_user`, pero sí hay scoping por empresa.**
+  El token no lleva `company_id`: la pertenencia se lee de `usuarios_empresas` en cada
+  petición. La guardia global rechaza el `company_id` declarado que no es el activo
+  (409), y tickets, movimientos bancarios y conciliaciones buscan el id **dentro**
+  de la empresa (`_ticket_en_empresa`, `_movimiento_en_empresa`,
+  `_conciliacion_en_empresa`, `_mapeo_en_empresa`); un id ajeno da 404. Las listas,
+  colas y el reporte de exactitud filtran por la misma empresa. Lo que queda abierto
+  es la compatibilidad: una cuenta **sin membresías** ve todo (es el backfill de
+  `0022`, no un permiso nuevo), y los routers que no piden `EmpresaVisible`
+  —inventario, reportes, exportaciones— se apoyan en la guardia global en vez de
+  en una búsqueda por recurso. Para multiusuario real hay que cerrar esos dos
+  puntos, no relajar la guardia. Ver `docs/known-issues.md` §4.
 
-- **`/usuarios` es el primer router que compromete a OTRO usuario, y no hay roles.**
-  `PATCH /usuarios/{id}` y `POST /usuarios/{id}/contrasena` existían solo como script de
-  CLI hasta ahora. Sin `is_admin` ni scoping, **cualquier cuenta autenticada puede dar de
-  baja a cualquier otra** — disponibilidad, no confidencialidad. Lo que sí acota el daño:
-  exigen `X-Contrasena-Actual` (`deps.get_current_user_verificado`), y la última cuenta
-  activa no se puede dar de baja (409). Lo que **no** se hizo, y sigue abierto: decidir
-  *quién puede tocar a quién*. Eso necesita columnas de rol, y una comprobación de rol
-  sin el modelo sería fingir que hay control de acceso donde solo hay autenticación.
-  Ver `docs/known-issues.md` §28.
+- **`/usuarios` sigue teniendo endpoints antiguos que no miran el rol por empresa.**
+  `PATCH /usuarios/{id}` y `POST /usuarios/{id}/contrasena` comprometen a otra cuenta y
+  siguen pidiendo solo token + `X-Contrasena-Actual`, sin `requiere_rol`: se conservaron
+  para no romper su contrato ni sus pruebas. Lo que sí acota el daño es que la última
+  cuenta activa no se puede dar de baja (409) y que cambiar la clave ajena exige conocer
+  la clave de esa cuenta. La autoridad nueva —roles por empresa, reset administrativo y
+  menú— vive en las rutas de Mantenimiento y en `front/src/permisos.ts`, leídas de la BD
+  en cada petición. No mezcles las dos familias: añadir `requiere_rol` a las antiguas es
+  un cambio de contrato, no una mejora local. Ver `docs/known-issues.md` §28.
 
 - **Cambiar la contraseña pide DOS contraseñas, y son distintas.** El header
   `X-Contrasena-Actual` es la de *quien llama* (prueba que no hay un token robado); el
   `contrasena_actual` del cuerpo es la de *la cuenta que se cambia* (prueba que sabes la
   de esa cuenta). Con una sola, un atacante con un token robado rotaría la clave de
-  cualquiera y el dueño ya no podría recuperarla. Y cambiar la contraseña **no invalida los
-  tokens**: no hay `jti` ni lista de revocación, así que un token emitido antes sigue
-  vivo 8 horas (`SECRET_KEY`, regla 16).
+  cualquiera y el dueño ya no podría recuperarla. Cambiar la contraseña revoca las
+  **sesiones conocidas**, pero un token emitido y nunca usado no se puede nombrar:
+  sigue vivo hasta `exp` (`SECRET_KEY`, regla 16).
 
 - **`get_current_user_verificado` se declara con `Depends(get_current_user)`, no llamando
   a `_usuario_del_token`.** Los overrides de dependencia reemplazan por *dependencia*, no
@@ -2011,8 +2654,11 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
 - **`text` no está en el enum `SourceType`.** `file_type=text` funciona en la cascada pero al
   persistir cae al fallback y se guarda como `source_type="image"`.
 
-- **`VendorNormalizer` no se ejecuta.** Solo lo referencia el `pipeline.py` muerto.
-  "Oxxo", "OXXO" y "OXXO EXPRESS" son tres proveedores distintos en el dashboard.
+- **La normalización de proveedor no existe.** `VendorNormalizer` se borró con el
+  `pipeline.py` muerto y `rapidfuzz` salió de `requirements.txt`. «Oxxo», «OXXO» y
+  «OXXO EXPRESS» siguen siendo tres proveedores en el dashboard: si se decide
+  agruparlos, es trabajo nuevo en la ruta viva con su test, no resucitar código
+  muerto. Ver `docs/known-issues.md` §12.
 
 - **Se extraen 12 campos que se tiran.** `invoice_number`, `invoice_series`, `currency`,
   `exchange_rate`, `payment_method`, `items` + 6 más se piden al modelo, se parsean a `Decimal`
@@ -2053,32 +2699,59 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
   columna cruda en el modelo. La del email **es correcta**: el funcional es el que
   vale, porque el login normaliza a minúsculas antes de buscar.
 
-- **Hay dos `.env` y sólo uno se versiona.** `.env.example` es la plantilla (versionada);
-  `.env` lleva `POSTGRES_PASSWORD` **y toda la configuración** de la app; `.env.local` lleva la
-  `SECRET_KEY` y **gana** sobre `.env`. `config.py` y `docker-compose.yml` leen los dos en ese
-  mismo orden: antes `config.py` leía sólo el de configuración y `docker-compose` los dos, así
-  que `uvicorn` local firmaba con una clave distinta a la del contenedor ("la sesión se cae,
-  pero sólo cuando depuro en local"). Los dos con secretos van en `chmod 600`.
+- **Hay tres `.env` y sólo uno se versiona.** `.env.example` es la plantilla (versionada, sin
+  valores de secreto); `.env` lleva **sólo configuración** (IA, rutas, OCR, CORS, `email`) y
+  `.env.local` (`chmod 600`) lleva **los dos secretos**: `SECRET_KEY` y `POSTGRES_PASSWORD`, y
+  gana sobre `.env`. `config.py` lee los dos en ese orden; `docker-compose.yml` los declara en
+  `env_file:` (que sí inyecta variables al contenedor) **y** los pasa con `--env-file` en todas
+  las recetas (que es lo único que interpola `${...}`). Antes `config.py` leía sólo el de
+  configuración y `uvicorn` local firmaba con una clave distinta a la del contenedor ("la sesión
+  se cae, pero sólo cuando depuro en local").
 
-  **Eran cuatro y se fusionaron en dos** (`.env` + `.env.dev` → `.env`). Con cuatro archivos
-  sin explicar cuál era cuál, la clave acababa en dos sitios y la contraseña en tres: no por
-  descuido, sino porque nadie sabía quién ganaba. `.env.dev` ya no existe.
+  **Eran cuatro, se fusionaron en dos y ahora son tres por responsabilidad.** Con cuatro
+  archivos sin explicar cuál era cuál, la clave acababa en dos sitios y la contraseña en tres:
+  no por descuido, sino porque nadie sabía quién ganaba. `.env.dev` ya no existe. La contraseña
+  se llama `POSTGRES_PASSWORD` de extremo a extremo; `password_inicial` es sólo un alias que
+  compose inyecta a la API en tiempo de ejecución para que `app/main.py` siembre el admin sin
+  leer un segundo secreto escrito. `${POSTGRES_PASSWORD:?...}` es el chequeo de arranque: falla
+  antes de crear contenedores y nombra el archivo que falta.
 
-  Lo único que sigue fuera de `.env` es la `SECRET_KEY`, y por un motivo concreto: con ella se
-  firman tokens válidos sin pasar por el login, así que si estuviera en `.env`, compartir la
-  configuración de IA significaría compartir la clave.
+  Los dos secretos siguen fuera de `.env`, y por un motivo concreto: con la `SECRET_KEY` se
+  firman tokens válidos sin pasar por el login, y con `POSTGRES_PASSWORD` se entra a la base.
+  Compartir la configuración de IA no debe compartir ninguno de los dos.
 
-  **La regla que sobrevive a la fusión, y es más estrecha: la contraseña no se duplica.** La
-  `DATABASE_URL` de `.env` va **sin contraseña, aunque `POSTGRES_PASSWORD` esté treinta líneas
-  más arriba en el mismo archivo**. La sola línea que arma una URL con contraseña es la de
-  `docker-compose.yml`, por interpolación de `${POSTGRES_PASSWORD}`. Dentro de Docker la de
-  `.env` no se usa: `environment:` pisa siempre a `env_file:`. Fuera de Docker sí se usa, y ahí
-  la rellenas tú. Un test (`TestLaPlantillaDeLosEnv`) lo hace cumplir, porque `.gitignore` y
-  `git status` no delatan nada de esto.
+  **La regla que sobrevive a las tres disposiciones, y es más estrecha: la contraseña no se
+  duplica.** La `DATABASE_URL` de `.env` va **sin contraseña, aunque `POSTGRES_PASSWORD` esté en
+  `.env.local`**. La sola línea que arma una URL con contraseña es la de `docker-compose.yml`,
+  por interpolación de `${POSTGRES_PASSWORD:?...}`. Dentro de Docker la de `.env` no se usa:
+  `environment:` pisa siempre a `env_file:`. Fuera de Docker sí se usa, y ahí la rellenas tú.
+  `TestLaPlantillaDeLosEnv` lo hace cumplir, porque `.gitignore` y `git status` no delatan nada
+  de esto. `TestLosEnvFileDelArranque` comprueba la otra mitad: los dos `--env-file` en CADA
+  comando de la receta (no en un comentario) y `.env.local` en `env_file:` de la API, que es
+  cómo llega la `SECRET_KEY` al contenedor.
 
-  Lo que **ya no** se puede afirmar es "el archivo de configuración no lleva secretos": con la
-  fusión, su único secreto (`POSTGRES_PASSWORD`) está ahí a propósito. No reescribas la
-  defensa en esa forma; defiéndela como "una sola URL con contraseña".
+  Lo que **ya no** se puede afirmar es "el archivo de configuración no lleva secretos" para
+  defender los secretos: ahora son dos archivos separados. Defiéndelo como "`.env` no lleva
+  valores de `SECRET_KEY`, `POSTGRES_PASSWORD` ni `password_inicial`, y `.env.local` no lleva
+  configuración".
+
+  **`.env.example` es la plantilla COMPLETA (57 claves) y la puerta es de solo lectura.**
+  Estandarizar no puede significar copiar la plantilla sobre los archivos locales: eso borraría
+  la configuración de la máquina (`OLLAMA_BASE_URL`, `TICKETS_SCAN_RESET_HABILITADO`, las rutas)
+  y los secretos. Los tres secretos se **nombran** en la plantilla como comentario sin valor;
+  el valor real solo vive en `.env.local`. El inventario no se escribe a mano: `scripts/verificar_env.py`
+  lo deriva de los campos de `Settings`, de las `${VAR}` / `$$VAR` de Compose y de las claves que
+  el código lee con `os.getenv` (`email`, `password_inicial`, `AGENT_OLLAMA_MODEL`). Lee el
+  fuente de `config.py` en vez de importarlo para correr con cualquier `python3`, sin
+  `pydantic-settings`. `make env-check` solo lee y reporta missing, duplicados, secretos mal
+  puestos y `DATABASE_URL` con contraseña; `make env-init` crea archivos ausentes con
+  `open("x")` y `chmod 600` —si ya existen, dice `ya existe; no tocado`. Ninguna de las dos
+  recetas borra ni sobrescribe. `env-check` responde también **quién levanta los contenedores**,
+  y lo comprueba en las recetas y en `env_file:` de Compose, no en un comentario: `.env.example`
+  no lo lee nadie; `.env` y `.env.local` van juntos en los dos `--env-file` (interpolan `${...}`)
+  y en `env_file:` (inyectan variables al contenedor). Quitar cualquiera de las dos mitades es
+  error, no preferencia. Verificación: `tests/unit/test_verificar_env.py` (15), incluido el test
+  de que `revisar()` no cambia los bytes de `.env` ni de `.env.local`.
 
 - **El puerto de Ollama publicado es 11435.** En esta máquina hay un Ollama nativo en
   `127.0.0.1:11434` y publicar el mismo puerto en loopback no arranca. La app habla con
@@ -2086,6 +2759,59 @@ Estas no son opiniones: se comprobaron leyendo el código. Morar en ellas cuesta
 
 - **Los puertos van en `127.0.0.1:`.** Sin el prefijo, Docker publica en `0.0.0.0` y la base
   de datos con su contraseña queda al alcance de la red local.
+
+---
+
+## La ruta viva de IA usa `OllamaVisionClient.chat_completion`
+
+`ai_client` es un `OllamaVisionClient`, no un `AIClient`. `AIExtractor` llama a
+`chat_completion` y espera un `AIResponse`; antes ese metodo no existia y con
+`AI_ENABLED=true` la cascada moria con `AttributeError` sin llegar a Ollama. El
+mismo cliente lleva `_provider = AIProvider.OLLAMA` (si no, el extractor pide
+`gpt-4o` a Ollama) y lee base_url/modelo de `settings` al construirse
+(`localhost:11434` no es el proveedor dentro del contenedor). Ver
+`docs/known-issues.md` sobre el defecto medido el 2026-11-27. No resucites
+`extract_receipt_data` como ruta de captura: no tiene llamadores y devuelve un
+dict, no el `AIResponse` que consume `_parse_ai_response`.
+
+Y ojo con la relacion escondida: mientras el cliente estuvo roto, la regla 3
+("un PDF con texto no toca el modelo") la cumplia el `AttributeError`. Al
+arreglarlo, `ESCALAR_A_IA_SIN_LINEAS=false` tiene que estar en `.env` y en
+`.env.example`, o los PDF con texto salen como `llm` y falsean la medicion.
+
+## IA asistida: la IA propone, el codigo verifica, la persona decide
+
+`GET /api/v1/ia-asistida/tickets/{ticket_id}/explicacion` (router nuevo en
+`app/api/ia_asistida.py`, servicio en `app/services/ia_asistida.py`). Es la
+primera superficie de IA asistida y es **de solo lectura**: no escribe en la
+base, no aprueba tickets, no corrige campos y no cambia el gate. La bandera
+`IA_ASISTIDA_HABILITADA` nace en `false` en `.env` y `.env.example`; con ella
+apagada no se construye ni se llama al cliente.
+
+**Al modelo solo se le pasan los datos del ticket, nunca `raw_text` ni el id.**
+`datos_verificables()` arma una lista corta: comercio, RFC, folio, fecha,
+subtotal, IVA, IEPS, total, estado de la lectura y sus motivos. La evidencia
+cruda contiene folios y numeros sueltos que el modelo podria citar como si
+fueran importes, y el id es un UUID que nadie le pidió que repitiera.
+
+**La unica comprobacion que el codigo puede hacer sin volver a preguntar es que
+los numeros citados esten en la entrada.** `_numeros_de()` normaliza decimal y
+miles antes de comparar (`1,234.50` y `1234.50` son el mismo numero). Si el
+texto cita algo que no estaba —incluso un centavo distinto— el estado es
+`descartada`, la explicacion viaja **vacia** y el motivo nombra el numero. Un
+explicador que inventa un total es peor que un explicador que no responde.
+
+Los tres estados son `disponible` · `descartada` · `no_disponible`. Los dos
+ultimos nunca traen texto. Un fallo del proveedor se reporta como
+`no_disponible` con un mensaje generico: el cuerpo puede tener rutas internas y
+no se filtra al cliente. La ruta hereda `PROTEGIDOS` a nivel de router (un GET
+cuenta como lectura, asi que `viewer` puede usarla) y busca el ticket **dentro**
+de la empresa resuelta por `EmpresaVisible`: un id ajeno da 404, no 403.
+
+Verificacion: `tests/unit/test_ia_asistida.py` (9),
+`tests/integration/test_ia_asistida_api.py` (4) y
+`scripts/verify_ia_asistida_mutations.py` (6 mutaciones, 6 mueren). La coleccion
+de Insomnia se regenero con la ruta nueva (122 peticiones, 20 carpetas).
 
 ---
 

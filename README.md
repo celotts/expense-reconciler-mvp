@@ -202,44 +202,57 @@ siga cabiendo en la VM.
 
 ### Archivos de entorno
 
-Hay **dos** archivos y solo uno se versiona. Antes eran cuatro y estaban repartidos en tres
-locales; la configuración de la app y la contraseña de la base viven ahora en el mismo `.env`,
-porque con cuatro archivos sin explicar cuál era cuál la clave acababa en dos sitios y la
-contraseña en tres — no por descuido, sino porque nadie sabía quién ganaba.
-
-Lo único que se queda fuera es la `SECRET_KEY`, y por un motivo concreto: con ella se firman
-tokens válidos sin pasar por el login. Si estuviera en `.env`, compartir la configuración de IA
-con otra persona significaría compartir la clave, porque los dos viajan en el mismo archivo.
+Hay **tres** archivos y solo uno se versiona. La configuración se comparte; los secretos no.
+`.env.example` es la plantilla **completa**: nombra las 57 variables que consume el proyecto,
+incluidos los secretos como comentario sin valor. `.env` y `.env.local` no tienen que copiarla
+entera: llevan solo lo que esta máquina necesita.
 
 | Archivo | Versionado | Qué lleva | Quién lo lee |
 |---|---|---|---|
-| `.env.example` | **sí** | la plantilla | tú |
-| `.env` | no | `POSTGRES_PASSWORD` + toda la configuración: IA, carpeta de tickets, OCR | `docker compose` (interpola `${POSTGRES_PASSWORD}`) y `app/core/config.py` |
-| `.env.local` | no | solo `SECRET_KEY` | `docker compose` y `app/core/config.py`, **gana** sobre `.env` |
+| `.env.example` | **sí** | plantilla completa, sin valores de secreto | `make env-check` y tú |
+| `.env` | no | solo configuración local: IA, rutas, OCR, CORS, `email` | `docker compose --env-file .env ...` y `app/core/config.py` |
+| `.env.local` | no, `chmod 600` | exactamente `SECRET_KEY` y `POSTGRES_PASSWORD` | los mismos dos, y **gana** sobre `.env` |
 
 ```bash
-cp .env.example .env
-chmod 600 .env             # con 644 cualquiera con una sesión en la máquina los lee
+make env-check   # solo lee: faltantes, duplicados, secretos mal puestos. No modifica nada.
+make env-init    # crea .env y .env.local SOLO si no existen; nunca sobrescribe.
 ```
 
-La app lee `.env` y después `.env.local`, en ese orden y con el último ganando — el mismo
-orden que usa `docker-compose.yml`. Correr `uvicorn` a mano firma los tokens con la misma clave
-que el contenedor; antes no era así, y se veía como "la sesión se cae, pero solo cuando depuro
-en local".
+`env-init` usa `open("x")`: si tus archivos ya existen, los deja intactos y dice
+`ya existe; no tocado`. Si quieres generar la clave a mano:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+**`env_file:` no interpola `${...}`**: Compose solo lo hace desde `--env-file`. Por eso todas
+las recetas que abren el proyecto pasan los dos archivos, incluido el segundo paso de
+`make up` (el que espera con `--wait`). Pero `env_file:` **sí** inyecta variables dentro del
+contenedor: quitar `.env.local` de ahí deja a la API sin `SECRET_KEY` y cada `--reload` cierra
+las sesiones. Los dos mecanismos son distintos y los dos hacen falta. Las variables exportadas
+en el shell ganan sobre ambos archivos. `make` ya hace `unexport SECRET_KEY
+POSTGRES_PASSWORD password_inicial`, así que esas tres no pueden venir del shell: si llamas a
+`docker compose` directamente, haz `unset` primero o verás una clave distinta de la del archivo.
+
+`docker-compose.yml` es el único sitio donde se arma una URL con contraseña:
+`${POSTGRES_PASSWORD:?...}`. Ese `:?` es el chequeo de arranque: si falta `.env.local`,
+Compose falla antes de crear contenedores con un mensaje que nombra la variable. La misma
+contraseña se inyecta a la API como `password_inicial` —un alias en el contenedor para el
+usuario inicial de `app/main.py`—, no una segunda línea escrita en disco.
 
 > **`SECRET_KEY` no tiene valor por defecto.** Sin ella, `config.py` genera una clave efímera y
 > avisa: molesto (con `--reload`, cada cambio en un `.py` cierra las sesiones) pero no roto.
-> Genera una real con `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` y ponla
-> en `.env.local`. Con ella se pueden firmar tokens válidos sin pasar por el login, así que si
-> crees que salió del equipo, **rotarla** es lo único que sirve.
+> Genera una real con el comando de arriba y ponla en `.env.local`. Con ella se pueden firmar
+> tokens válidos sin pasar por el login, así que si crees que salió del equipo, **rotarla** es
+> lo único que sirve.
 
-> **`DATABASE_URL` va sin contraseña, aunque `POSTGRES_PASSWORD` esté treinta líneas más
-> arriba en el mismo `.env`.** Dentro de Docker la sobrescribe `docker-compose.yml` en su
-> `environment:` con la que arma desde `${POSTGRES_PASSWORD}`, así que la del archivo no se usa
-> para el contenedor. Esa línea de `docker-compose.yml` es el **único** lugar del proyecto donde
-> existe una URL con contraseña; duplicarla en `.env` sería el mismo secreto en dos líneas.
-> Fuera de Docker sí se usa la del archivo: ahí apunta a una base que exista de verdad y
-> rellenas la contraseña tú (o exportas `DATABASE_URL` antes de levantar `uvicorn`).
+> **`DATABASE_URL` va sin contraseña, aunque `POSTGRES_PASSWORD` esté en `.env.local`.**
+> Dentro de Docker la sobrescribe `docker-compose.yml` en su `environment:` con la que arma
+> desde `${POSTGRES_PASSWORD}`, así que la del archivo no se usa para el contenedor. Esa línea
+> es el **único** lugar del proyecto donde existe una URL con contraseña; duplicarla sería el
+> mismo secreto en dos sitios. Fuera de Docker sí se usa la del archivo: ahí apunta a una base
+> que exista de verdad y rellenas la contraseña tú (o exportas `DATABASE_URL` antes de
+> levantar `uvicorn`).
 
 > **`CORS_ORIGINS` no admite `"*"`.** La app se sirve con `allow_credentials=True`, y esa
 > combinación hace que cualquier sitio web pueda leer la API con la sesión del navegador de
@@ -343,6 +356,19 @@ POST /api/v1/companies/
 {"name": "Mi Taquería", "tax_id": "MTA123456789"}
 ```
 
+Una empresa tiene `estado`: `activo`, `inactivo` o `eliminado`.
+`POST /companies/{id}/desactivar` la **anula** (en pantalla `inactivo` se llama
+*Anulada*): admite una nota opcional con el motivo, se puede revertir con
+`/activar` y permite **consultar** sus datos, pero no digitalizar, aprobar,
+conciliar, cerrar ni exportar (403 `SIN_EMPRESA_ANULADA`). El formulario de
+digitalización muestra el motivo declarado para que se entienda por qué no se
+puede usar esa empresa. `/eliminar` (y `DELETE /companies/{id}`) es un borrado
+lógico que solo se permite si la empresa está vacía: **ninguna ruta borra la
+evidencia**. El botón dice *Anular* o *Eliminar* según lo que decida el servidor,
+no según un conteo en el navegador. Sin empresa activa para procesar, el front
+muestra un aviso y permite seguir listando, creando o activando empresas para
+salir de ese estado.
+
 ### 2. Registrar Tickets (manual o extracción automática)
 ```bash
 # Manual
@@ -396,6 +422,32 @@ GET /api/v1/reconciliations/export/generic?company_id=...&columns=Fecha,Proveedo
 | **Bank Transactions** | `/api/v1/bank-transactions` | CRUD + `/import-csv` + `/import-csv-and-create` |
 | **Reconciliations** | `/api/v1/reconciliations` | `/run`, CRUD, `/export/*`, `/mappings` |
 | **Reports** | `/api/v1/reports` | `/cierre-mensual` (JSON) · `/cierre-mensual.pdf` |
+| **Scan** | `/api/v1/scan` | `POST /` (carpeta del servidor) · `GET /config` · `/ocr` · `/ia` · `/runs` · `/files/{id}` |
+| **Expenses** | `/api/v1/expenses` | `POST /upload-batch` (archivos) · `POST /digitalizar-directorio` (ruta permitida) |
+
+### Probar la lectura de una carpeta mezclada
+
+En la pantalla **Escanear** hay una sola acción, *Digitalizar desde esta máquina*:
+acepta varios archivos PDF, imagen o XML a la vez, o una ruta del servidor. Los
+archivos con extensión no permitida se nombran uno por uno en el panel, no se
+mezclan con los tickets. La ruta solo puede estar dentro de las que devuelve
+`GET /api/v1/scan/config`; los bytes deciden el lector, no la extensión.
+
+```bash
+# Set de ideal / borde / fallido, generado por script (no a mano)
+docker compose exec expense-api python scripts/generar_set_pruebas_digitalizacion.py
+docker compose exec expense-api python scripts/inspeccionar_set_pruebas.py --con-ocr
+# Especificación y resultados medidos:
+cat test-files/set-digitalizacion/README.md
+
+# Front: la puerta que sirve es esta, no `npm run verify`
+cd front && npm run build && npm run verify:lote
+```
+
+Para subir el set por HTTP, usar `POST /api/v1/expenses/digitalizar-directorio` con
+`company_id` y `carpeta=/app/test-files/set-digitalizacion` (dentro del contenedor),
+o el archivo `expense-reconciler-insomnia.json`, que ya trae los dos endpoints con
+autenticación y el campo `files` como archivo.
 
 ### 6. Cerrar el mes y entregar el informe
 
@@ -493,7 +545,7 @@ El endpoint `GET /api/v1/dashboard` es la **vista de aterrizaje** del frontend. 
 ## Tests
 
 ```bash
-# Todos (1507 tests - incluye seguridad + regresión)
+# Todos (1818 recolectados; 1815 passed, 3 skipped con git instalado)
 python3 -m pytest tests/ -q
 
 # Unitarios
@@ -559,19 +611,31 @@ python3 scripts/verify_postgres_documentos.py  # bytes intactos, CASCADE, UNIQUE
 
 ### Lo que sigue faltando en la captura
 
-Lo que está pendiente y **no** está resuelto por lo de arriba:
+Lo que está pendiente y **no** está resuelto por lo de arriba (el detalle medido
+vive en `docs/known-issues.md`):
 
-- **HEIC/TIFF de iPhone.** `subida.py` justifica los 10 MB con fotos de
-  iPhone, pero PIL sin `pillow-heif` no abre un HEIC, y el front solo acepta
-  `.pdf,.png,.jpg,.jpeg`.
 - **PDF cifrado con contraseña**: cae a visión y sale como "ilegible", sin decir
   que el problema es la contraseña.
-- **Varios archivos por subida**: `file: UploadFile` es uno solo.
-- **Carga masiva.** `SourceType.BULK`/`DIRECTORY` existen en el enum y no hay
-  endpoint. La idempotencia por hash ya está, pero nada la llama en lote.
+- **La foto sigue siendo el techo.** Sobre 7 fotos rotuladas el total acierta
+  71.4%, la fecha 33.3% y el proveedor/RFC 0%. El OCR no es determinista entre
+  corridas: mide con `scripts/medir_precision_ocr.py`, no con `raw_text` guardado.
+- **La fecha impresa en formato estadounidense es ambigua.** `10/01/26` puede ser
+  10 de enero o 1 de octubre; dos lectores distintos la leyeron mal de forma
+  distinta. Arreglar el regex no la desambigua: hace falta evidencia del papel.
+- **`easyocr` no se puede usar con el límite de memoria actual.** Ya está en
+  `requirements.txt` y la conversión a numpy está corregida, pero el segundo
+  motor más la API no caben en `mem_limit`. Su confianza además no está
+  normalizada a `[0, 1]`; no afecta al gate, solo a un campo informativo.
 - **Campos del CFDI que se extraen y se tiran** (`invoice_number`,
-  `invoice_series`, `currency`, `exchange_rate`, `payment_method`, `items`): el
-  modelo los lee y el export de CONTPAQI los manda vacíos con un tipo de cambio
-  inventado (`export_service.py:321-325`).
-- **`VendorNormalizer` sin usar**: "Oxxo", "OXXO" y "OXXO EXPRESS" son tres
-  proveedores en la tabla, y el dashboard los cuenta por separado.
+  `invoice_series`, `currency`, `exchange_rate`, `payment_method`, `items`,
+  `tax_breakdown`). El export de CONTPAQI ya **no inventa** un tipo de cambio:
+  esas columnas salen vacías. Falta que el dato leído llegue al archivo.
+- **La normalización de proveedor no existe.** `VendorNormalizer` se borró junto
+  con el módulo muerto que lo llamaba; tres formas de escribir el mismo comercio
+  siguen siendo tres proveedores en el dashboard. Si se decide agruparlos, hay
+  que hacerlo en la ruta viva con su test, no resucitar código muerto.
+
+Ya resueltos y que antes figuraban aquí: HEIC (decodificado por bytes, con aviso
+honesto cuando no se puede), carga por lote y directorio
+(`/expenses/upload-batch` y `/expenses/digitalizar-directorio`) y el tipo de
+cambio inventado en CONTPAQI.

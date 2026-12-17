@@ -15,6 +15,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.core.enums import EstadoEmpresa
+
 # El mismo limite que el backend, aplicado antes de gastar un scrypt. Un
 # campo de correo de 500 caracteres no es un correo, y mandarlo a la base
 # primero es trabajo gratis para quien este probando.
@@ -87,6 +89,31 @@ class UsuarioResponse(BaseModel):
     grupo: str = "operaciones"
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class MembresiaEmpresaResponse(BaseModel):
+    """Una empresa a la que esta cuenta puede entrar, con SU rol en ella.
+
+    No es `CompanyResponse` con un campo pegado: la pregunta no es "qué empresas
+    hay" sino "a cuáles puede entrar esta cuenta". Un `companiesApi.list()` del
+    cliente respondería la primera y dejaría que el navegador se adjudique roles
+    que el servidor nunca le dio.
+    """
+
+    company_id: UUID
+    name: str
+    tax_id: str
+    rol: str
+    # Activas y anuladas: una anulada SIGUE siendo consultable. El estado viaja
+    # para que el front diga POR QUE no se puede digitalizar en ella, en vez de
+    # fingir que no existe. Eliminadas no se ofrecen ni para consultar.
+    estado: EstadoEmpresa
+    motivo_baja: str | None = None
+    # Lo calcula el servidor desde el rol leido en BD, no el navegador desde su
+    # copia: una empresa anulada solo puede LEER, aunque su rol sea admin. Un
+    # front desactualizado puede quedarse sin un boton nuevo, nunca puede
+    # concederse una accion que la guardia rechazaria.
+    permisos: list[str]
 
 
 class UsuarioUpdate(BaseModel):

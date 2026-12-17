@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ticketsApi, type Ticket } from '../services/api';
+import { nombreDelContentDisposition } from '../utils/documento';
 
 /**
  * El comprobante original, junto a los datos que el sistema leyo de el.
@@ -39,28 +40,13 @@ import { ticketsApi, type Ticket } from '../services/api';
  * "el sistema no esta funcionando", y quien lo ve deja de mirar los otros
  * mensajes de la pantalla.
  */
-/** El nombre del archivo de un `Content-Disposition`.
- *
- *  `"attachment; filename=\"IMG_4399.HEIC\""` -> `IMG_4399.HEIC`.
- *
- *  Se mira `filename*` primero, que es la forma con codificacion UTF-8 y la
- *  unica que sobrevive a un nombre con acentos: un `filename=` a secas llega en
- *  latin-1 y un comprobante de "Café Milano" se llamaria `Caf_.pdf`, que es
- *  justo el nombre que hace dudar de que el archivo sea el correcto. */
-function nombreDelContentDisposition(cd: string | null): string | null {
-  if (!cd) return null;
-  const Star = /filename\*\s*=\s*[^']*''([^;]+)/i.exec(cd);
-  if (Star) {
-    try { return decodeURIComponent(Star[1].trim()); } catch { /* mal codificado */ }
-  }
-  const simple = /filename\s*=\s*"?([^";]+)"?/i.exec(cd);
-  return simple ? simple[1].trim() : null;
-}
-
 /** El veredicto de vida, con los mismos datos que el PDF que se descarga. */
-export function VerDocumento({ ticket }: { ticket: Ticket }) {
-  const [abierto, setAbierto] = useState(false);
+export function VerDocumento({ ticket, abiertoPorDefecto = false }: { ticket: Ticket; abiertoPorDefecto?: boolean }) {
+  const [abierto, setAbierto] = useState(abiertoPorDefecto);
   const [url, setUrl] = useState<string | null>(null);
+  /** Copia de `url` para la funcion de carga: asi `cargar` puede depender solo
+   *  del ticket y no cambiar de identidad cada vez que se abre el papel. */
+  const urlRef = useRef<string | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** El nombre del archivo, del `Content-Disposition` de la respuesta.
@@ -87,6 +73,7 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
   // ticket es de hasta 10 MB, y eso no lo nota la persona que revisa, lo nota
   // el equipo cuando la pestana tarda diez segundos en abrir.
   useEffect(() => {
+    urlRef.current = url;
     if (url) {
       return () => URL.revokeObjectURL(url);
     }
@@ -94,24 +81,15 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
 
   // Cambiar de ticket con el panel abierto dejaria mostrando el papel del
   // anterior, que es peor que no mostrar nada: es la forma de que alguien
-  // apruebe un ticket mirando el comprobante equivocado.
+  // apruebe un ticket mirando el comprobante equivocado. `abiertoPorDefecto`
+  // entra en las dependencias porque también decide si este papel se abre.
   useEffect(() => {
-    setAbierto(false);
+    setAbierto(abiertoPorDefecto);
     setUrl(null);
+    urlRef.current = null;
     setError(null);
     setTipo(undefined);
-  }, [ticket.id]);
-
-  if (!ticket.tiene_documento) {
-    const esManual = ticket.source_type === 'manual';
-    return (
-      <p className="mt-3 text-xs text-amber-700">
-        {esManual
-          ? 'Ticket capturado a mano: no hay archivo que revisar, los datos los escribió una persona.'
-          : 'No hay comprobante guardado. Se puede volver a subir el archivo para revisarlo contra el papel.'}
-      </p>
-    );
-  }
+  }, [ticket.id, abiertoPorDefecto]);
 
   const peso = ticket.documento_tamano
     ? `${(ticket.documento_tamano / 1024).toFixed(0)} KB`
@@ -145,13 +123,12 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
 
   const nombreLegible = tipo === 'application/pdf' ? 'PDF' : (esHeic ? 'archivo HEIC/HEIF' : 'archivo');
 
-  const alternar = async () => {
-    if (abierto) {
-      setAbierto(false);
-      return;
-    }
-    setAbierto(true);
-    if (url) return; // ya esta cargado
+  // Se carga al abrir, y tambien al montar cuando viene `abiertoPorDefecto`:
+  // en el detalle del Escaner el papel es lo que se viene a ver, no un
+  // desplegable mas. Sin esto, el original seguiria escondido detras de un
+  // boton justo donde se contrastan los datos leidos contra el papel.
+  const cargar = useCallback(async () => {
+    if (urlRef.current) return; // ya esta cargado
 
     setCargando(true);
     setError(null);
@@ -202,7 +179,9 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
       // HEIC). Con el del original, un HEIC caeria al visor de PDF y apareceria
       // el mensaje de "no se puede mostrar" TENIENDO la foto ahi mismo.
       setTipo(previa.value.type);
-      setUrl(URL.createObjectURL(previa.value));
+      const urlPrevia = URL.createObjectURL(previa.value);
+      urlRef.current = urlPrevia;
+      setUrl(urlPrevia);
     } else {
       // Sin conversion disponible: el original tal cual, con su tipo. Un JPEG o
       // un PDF llegan por aqui con su propio `image/*` y se pintan igual, porque
@@ -210,14 +189,46 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
       // convertir.
       setEsVistaPrevia(false);
       setTipo(blobOriginal.type || undefined);
-      setUrl(URL.createObjectURL(blobOriginal));
+      const urlOriginal = URL.createObjectURL(blobOriginal);
+      urlRef.current = urlOriginal;
+      setUrl(urlOriginal);
     }
   } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo cargar el comprobante');
     } finally {
       setCargando(false);
     }
+  }, [ticket.id]);
+
+  const alternar = async () => {
+    if (abierto) {
+      setAbierto(false);
+      return;
+    }
+    setAbierto(true);
+    await cargar();
   };
+
+  // Antes este efecto estaba DESPUES del `return` de "sin documento", o sea que
+  // era un hook condicional: con un ticket manual se saltaba y con otro no, y
+  // React no puede garantizar el orden de los hooks entre renders. Ahora todos
+  // los hooks corren siempre y el aviso se decide despues. `cargar` depende solo
+  // del ticket (el `url` se mira por ref), asi que abrir no vuelve a pedir el
+  // papel en cada render.
+  useEffect(() => {
+    if (abiertoPorDefecto && ticket.tiene_documento) void cargar();
+  }, [abiertoPorDefecto, ticket.tiene_documento, cargar]);
+
+  if (!ticket.tiene_documento) {
+    const esManual = ticket.source_type === 'manual';
+    return (
+      <p className="mt-3 text-xs text-amber-700">
+        {esManual
+          ? 'Ticket capturado a mano: no hay archivo que revisar, los datos los escribió una persona.'
+          : 'No hay comprobante guardado. Se puede volver a subir el archivo para revisarlo contra el papel.'}
+      </p>
+    );
+  }
 
   return (
     <div className="mt-3">
@@ -261,7 +272,7 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
           <img
             src={url}
             alt={`Comprobante original de ${ticket.provider_name}`}
-            className="mt-2 max-h-96 w-full rounded border border-gray-200 object-contain"
+            className="mt-2 max-h-[70vh] w-full rounded border border-gray-200 object-contain"
           />
           {/* Cuando lo que se ve es el JPEG derivado, se dice. */}
           {esVistaPrevia && (
@@ -277,7 +288,7 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
         <object
           data={url}
           type={tipo ?? 'application/pdf'}
-          className="mt-2 w-full h-96 border border-gray-200 rounded"
+          className="mt-2 w-full h-[70vh] border border-gray-200 rounded"
           aria-label={`Comprobante original de ${ticket.provider_name}`}
         >
           {/* Aqui solo llega lo que NO se pinto, y ya se sabe por que: o es un
@@ -326,6 +337,129 @@ export function VerDocumento({ ticket }: { ticket: Ticket }) {
               rel="noopener noreferrer"
               className="text-blue-600 underline"
             >
+              Abrir en tamaño completo
+            </a>
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * El archivo escaneado de la carpeta, tal como esta en el disco.
+ *
+ * Es lo que faltaba en el Escaner: un archivo "omitido" no tiene ticket y
+ * `VerDocumento` no tenia de donde sacar su papel, asi que el detalle solo
+ * mostraba los datos leidos. Este componente pide el original con
+ * `ticketsApi.documentoArchivo` (el endpoint nuevo, con token) y la vista
+ * previa con `ticketsApi.vistaPreviaArchivo` (solo HEIC/HEIF a JPEG, para
+ * poder pintarlo; un PDF, JPEG o PNG salen con sus bytes originales).
+ *
+ * Se carga solo, sin boton: en el detalle del Escaner el papel es lo que se
+ * viene a ver, al lado de los datos leidos. El archivo no se modifica al
+ * mirarlo: la conversion a JPEG es solo una representacion para la pantalla.
+ */
+export function VerArchivoEscaneado({ fileId, nombre }: { fileId: string; nombre: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [nombreArchivo, setNombreArchivo] = useState<string | null>(null);
+  const [esVistaPrevia, setEsVistaPrevia] = useState(false);
+  const [tipo, setTipo] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let vivo = true;
+    setCargando(true);
+    setError(null);
+    Promise.allSettled([
+      ticketsApi.documentoArchivo(fileId),
+      ticketsApi.vistaPreviaArchivo(fileId),
+    ]).then(([original, previa]) => {
+      if (!vivo) return;
+      if (original.status === 'rejected') {
+        setError(original.reason instanceof Error
+          ? original.reason.message
+          : 'No se pudo cargar el archivo escaneado');
+        setCargando(false);
+        return;
+      }
+      const blobOriginal = original.value;
+      setTipo(blobOriginal.type || undefined);
+      setNombreArchivo(nombreDelContentDisposition(blobOriginal.disposition));
+      if (previa.status === 'fulfilled' && previa.value.type.startsWith('image/')) {
+        setEsVistaPrevia(true);
+        setTipo(previa.value.type);
+        setUrl(URL.createObjectURL(previa.value));
+      } else {
+        setEsVistaPrevia(false);
+        setUrl(URL.createObjectURL(blobOriginal));
+      }
+      setCargando(false);
+    });
+    return () => {
+      vivo = false;
+      setUrl((previo) => {
+        if (previo) URL.revokeObjectURL(previo);
+        return null;
+      });
+    };
+  }, [fileId]);
+
+  const esImagen = tipo?.startsWith('image/') ?? false;
+  const octetStream = tipo === 'application/octet-stream' || !tipo;
+  const esHeic = octetStream && (nombreArchivo ?? nombre).match(/\.(heic|heif)$/i) !== null;
+  const nombreLegible = tipo === 'application/pdf' ? 'PDF' : (esHeic ? 'archivo HEIC/HEIF' : 'archivo');
+
+  return (
+    <div>
+      <p className="text-sm font-medium text-gray-700">Comprobante original escaneado</p>
+      <p className="text-xs text-gray-500 truncate" title={nombre}>{nombreArchivo ?? nombre}</p>
+      {cargando && (
+        <p className="mt-1 text-xs text-gray-500">Cargando comprobante…</p>
+      )}
+      {error && (
+        <p className="mt-1 text-xs text-red-700">
+          No se pudo cargar el archivo escaneado: {error}. Puede que el archivo ya no esté en la carpeta.
+        </p>
+      )}
+      {url && esImagen && (
+        <>
+          <img
+            src={url}
+            alt={`Archivo escaneado ${nombre}`}
+            className="mt-2 max-h-[70vh] w-full rounded border border-gray-200 object-contain"
+          />
+          {esVistaPrevia && (
+            <p className="mt-1 text-[11px] text-gray-500">
+              Vista previa convertida a JPEG para poder mostrarla aquí. El archivo original no se ha modificado.
+            </p>
+          )}
+        </>
+      )}
+      {url && !esImagen && (
+        <object
+          data={url}
+          type={tipo ?? 'application/pdf'}
+          className="mt-2 w-full h-[70vh] border border-gray-200 rounded"
+          aria-label={`Archivo escaneado ${nombre}`}
+        >
+          <p className="text-xs text-gray-600">
+            Este comprobante es un <strong>{nombreLegible}</strong>, un formato que el navegador no pinta.
+            {esHeic && (
+              <> Descárgalo y ábrelo con una app que lo lea (en macOS, Vista Previa).</>
+            )}
+          </p>
+        </object>
+      )}
+      {url && (
+        <p className="mt-1 text-xs text-gray-500">
+          {esHeic ? (
+            <a href={url} download={nombreArchivo ?? 'comprobante'} className="text-blue-600 underline">
+              Descargar el archivo original
+            </a>
+          ) : (
+            <a href={url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
               Abrir en tamaño completo
             </a>
           )}

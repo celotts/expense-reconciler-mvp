@@ -9,7 +9,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.core.enums import OPEN_STATUSES, SETTLED_STATUSES, ExtractionStatus, SourceType
+from app.core.enums import (
+    OPEN_STATUSES,
+    SETTLED_STATUSES,
+    EstadoDeducibilidad,
+    ExtractionStatus,
+    SourceType,
+)
 from app.core.json_decimal import JSONConDecimal
 from app.core.time import utcnow
 
@@ -77,6 +83,14 @@ class TicketModel(Base):
             "spot_check_status IS NULL OR extraction_status = 'AUTO_APROBADO'",
             name="ck_tickets_spot_check_only_auto",
         ),
+        # El estado de deducibilidad se comprueba en la base y no solo en el
+        # enum: un UPDATE a mano con una cadena inventada haria que el reporte
+        # de pendientes de facturar dejara de encontrar la fila, sin error.
+        CheckConstraint(
+            "estado_deducibilidad IN "
+            "('DEDUCIBLE', 'NO_DEDUCIBLE', 'PENDIENTE_FACTURA')",
+            name="ck_tickets_estado_deducibilidad",
+        ),
         # Cola de revision: indice parcial sobre los estados abiertos. El
         # indice solo contiene lo que esta en la cola, asi que no crece con el
         # historico y la consulta de la cola no tiene que ordenar sobre miles de
@@ -114,6 +128,15 @@ class TicketModel(Base):
         Index(
             "ix_tickets_spot_check_report", "company_id", "confidence_source",
             postgresql_where=text("spot_check_status IS NOT NULL"),
+        ),
+        # Huella fiscal de negocio. No basta el indice por `source_hash`: dos
+        # archivos distintos pueden ser el mismo gasto (reimpresion, foto de
+        # otro telefono), y ese es exactamente el duplicado que aqui se busca.
+        # El orden de columnas es el de la migracion 0021, no una preferencia
+        # estetica: cambiarlo cambia el indice que Postgres puede usar.
+        Index(
+            "ix_tickets_company_fiscal_huella",
+            "company_id", "provider_tax_id", "folio", "expense_date", "total_amount",
         ),
     )
 
@@ -313,6 +336,83 @@ class TicketModel(Base):
     # SET NULL se perderia justo ese dato.
     spot_checked_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
+    # --- Extraccion multi-pais y controles fiscales (0019) ---------------
+    # Campos canonicos para salida estricta MX/CL y conciliacion/controles.
+    # Se mantienen aditivos para no romper tickets ni APIs existentes.
+    pais: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    identificacion_fiscal: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    folio: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    metodo_pago: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    link_facturacion: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Huella de negocio (RFC/RUT + fecha + folio + monto), calculada en servidor.
+    # Complementa `source_hash` (archivo) y `ticket_documents.sha256` (bytes/version).
+    hash_duplicado: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Aviso calculado ANTES de persistir, con los tickets previos que comparten
+    # huella fiscal. No bloquea la carga: un falso positivo cuesta mas que un
+    # falso negativo que se reporta. Texto y no FK para que sobreviva a bajas.
+    advertencia_duplicado_fiscal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Caja chica que pago este gasto. `ON DELETE SET NULL` a proposito: borrar
+    # la caja no puede borrar el comprobante, que es la evidencia del gasto.
+    caja_chica_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cajas_chicas.id", ondelete="SET NULL"), nullable=True
+    )
+    # Estado sincronizado desde conciliaciones: PENDIENTE / CONCILIADO / CON_DISCREPANCIA.
+    estado_conciliacion: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="PENDIENTE"
+    )
+
+    # --- Liquidacion / origen del dinero (0033, aditivo) ----------------
+    # Capa de pago separada de la conciliacion bancaria. `pagado` puede convivir
+    # con `estado_conciliacion=CONCILIADO` durante la transicion.
+    payment_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pendiente_pago"
+    )
+    paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    payment_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="MXN")
+    last_payment_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+
+    # --- Datos fiscales del CFDI (0032) ----------------------------------
+    #
+    # Son la respuesta al documento, no una opinion sobre el. `uuid_fiscal` es
+    # el folio fiscal del TimbreFiscalDigital: sin el no hay factura, solo un
+    # XML con forma de una. `uso_cfdi` y `forma_pago_sat` se guardan como texto
+    # del catalogo SAT porque una regla fiscal tiene que poder citarlos, y
+    # `metodo_pago_sat` (PUE/PPD) no es lo mismo que `metodo_pago`, que es un
+    # campo de texto libre anterior a esta columna.
+    #
+    # `estado_deducibilidad` la calcula `deducibilidad_mx` y NUNCA el modelo.
+    # Es la cuarta maquina de estados del ticket y responde una pregunta
+    # distinta a las otras tres: si el SAT acepta el gasto con ese papel. Un
+    # ticket impecablemente leido puede ser `NO_DEDUCIBLE` por pagarse en
+    # efectivo, y un ticket `PENDIENTE` puede acabar deducible si llega la
+    # factura. Por eso `PENDIENTE_FACTURA` es el valor por omision: las filas
+    # anteriores a esta migracion no tienen CFDI, y afirmar que no son
+    # deducibles cerraria una puerta que sigue abierta.
+    uuid_fiscal: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    uso_cfdi: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    metodo_pago_sat: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    forma_pago_sat: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    estado_deducibilidad: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default=EstadoDeducibilidad.PENDIENTE_FACTURA.value,
+        server_default=EstadoDeducibilidad.PENDIENTE_FACTURA.value,
+    )
+
+    # Override administrativo trazable cuando el ticket cae en periodo cerrado.
+    # La validacion/registro del override vive en servicios de periodo; el modelo
+    # solo persiste la traza (quien, cuando, por que).
+    periodo_cerrado_override: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    periodo_cerrado_motivo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    periodo_cerrado_autorizado_por: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    periodo_cerrado_autorizado_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True
+    )
+
     # `passive_deletes=True`: la FK ya es `ON DELETE CASCADE` en la base
     # (`db/init.sql:63`), asi que el borrado en cascada lo sabe hacer Postgres.
     # Sin este `True`, SQLAlchemy intercepta el DELETE de la empresa y manda
@@ -354,6 +454,13 @@ class TicketModel(Base):
     # `reemplaza_a IS NULL`: con un `uselist=False` sobre la coleccion entera, un
     # ticket con dos versiones lanzaria `MultipleResultsFound`, que es un error
     # de programacion donde deberia haber una respuesta.
+    payment_allocations = relationship(
+        "TicketPaymentAllocationModel",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     @property
     def documento(self):
         """El papel vigente, o `None` si este ticket se tecleo a mano.

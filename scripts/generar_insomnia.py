@@ -151,7 +151,12 @@ POR_TIPO: dict[str, Any] = {
 
 # Campos que son un archivo. En Insomnia van como param de tipo `file`, y el
 # cuerpo entero pasa a ser multipart/form-data.
-CAMPOS_ARCHIVO = {"file"}
+#
+# `files` (plural) es el de `/expenses/upload-batch`. Con solo `file` el
+# generador ponia el campo como texto y la peticion exportada respondia 422:
+# el archivo parecia opcional cuando FastAPI lo exige. Es la misma trampa que
+# `base_url` con `/api/v1` duplicado: un request que no funciona y no avisa.
+CAMPOS_ARCHIVO = {"file", "files"}
 
 # Prefijo de ruta -> carpeta, ya SIN el prefijo de la v1.
 #
@@ -166,14 +171,32 @@ CARPETAS: list[tuple[str, str]] = [
     ("/categorias", "Categorias"),
     ("/companies", "Companies"),
     ("/tickets", "Tickets"),
+    # Solo lectura, pero es una superficie nueva: si cae en "Sin /api/v1" el
+    # test de rutas huerfanas lo delata y la coleccion no la ofrece.
+    ("/ia-asistida", "IA asistida"),
+    # El copiloto es otra superficie y otra pregunta: `ia-asistida` explica un
+    # ticket que ya existe; `/ia/consultar` responde sobre los datos de la
+    # empresa. Va DESPUES de `/ia-asistida` porque `_carpeta_de` compara por
+    # prefijo y `/ia` tambien casa con `/ia-asistida`.
+    ("/ia", "Copiloto"),
+    ("/expenses", "Expenses"),
     ("/scan", "Scan"),
     ("/usuarios", "Usuarios"),
     ("/inventario", "Inventario"),
     ("/bank-transactions", "Bank Transactions"),
+    # El catalogo y la lectura de estados son DOS carpetas, no una: registrar un
+    # banco es administracion (puede hacerlo owner/admin) y leer un estado es una
+    # propuesta firmada que cualquier empresa con acceso puede revisar. Mezclarlas
+    # sugeriria que para leer un estado hay que crear un banco primero.
+    ("/bancos", "Bancos y cuentas"),
+    ("/estados-cuenta", "Estados de cuenta"),
     ("/reconciliations", "Reconciliations"),
     ("/reports", "Reports"),
     ("/auditoria", "Auditoria"),
     ("/sistema", "Sistema"),
+    ("/caja-chica", "Caja chica"),
+    ("/duplicados", "Duplicados"),
+    ("/tipos-gasto", "Tipos de gasto"),
 ]
 
 # El orden de ESTA lista es el orden de las carpetas, y el de las peticiones dentro de
@@ -235,7 +258,12 @@ QUERY_EJEMPLOS: dict[str, Any] = {
 NOMBRES: dict[tuple[str, str], str] = {
     ("POST", "/auth/login"): "1. Login  <- TIENE que ir primero",
     ("GET", "/auth/me"): "2. Quien soy (token valido)",
+    # Viene antes del listado de companies: responder "a cuáles puede entrar
+    # esta cuenta" no es lo mismo que "qué empresas hay", y el front ya no usa
+    # el segundo para decidir la empresa activa.
+    ("GET", "/auth/empresas"): "2a. Mis empresas (membresias y rol por empresa)",
     ("GET", "/health"): "Health",
+    ("POST", "/auth/logout"): "2b. Cerrar sesion",
     # --- Informe de cierre mensual ----------------------------------------
     # El JSON va antes que el PDF aunque el PDF sea el que se lleva, y el motivo
     # es el inverso del habitual: el PDF no se puede leer en pantalla. El preview
@@ -243,11 +271,21 @@ NOMBRES: dict[tuple[str, str], str] = {
     # misma decision. estan en la carpeta "Reports" y en ese orden.
     ("GET", "/reports/cierre-mensual"): "r1. Informe de cierre (JSON, para revisar antes de firmar)",
     ("GET", "/reports/cierre-mensual.pdf"): "r2. Descargar el PDF  <- lo que se entrega al cliente",
+    # El reporte de facturas pendientes es lo que falta para deducir, no un
+    # estado de resultados: por eso va con el informe de cierre y no con los
+    # tickets. Filtra por periodo con `?periodo=YYYY-MM` y por empresa con la
+    # cabecera X-Company-ID.
+    ("GET", "/reports/pendientes-facturar"): (
+        "r3. Tickets sin factura del periodo (lo que falta para deducir)"
+    ),
     ("GET", "/companies/"): "3. Listar Empresas  <- fija {{ company_id }} sola",
     ("POST", "/companies/"): "c1. Crear empresa",
     ("GET", "/companies/{company_id}"): "c2. Ver una empresa",
     ("PATCH", "/companies/{company_id}"): "c3. Corregir una empresa",
-    ("DELETE", "/companies/{company_id}"): "c4. Borrar una empresa (CASCADE: se lleva todo)",
+    ("POST", "/companies/{company_id}/desactivar"): "c4. Desactivar empresa (baja reversible, conserva datos)",
+    ("POST", "/companies/{company_id}/activar"): "c5. Reactivar empresa desactivada",
+    ("POST", "/companies/{company_id}/eliminar"): "c6. Eliminar empresa (soft delete, solo si esta vacia)",
+    ("DELETE", "/companies/{company_id}"): "c7. Alias de eliminar (soft delete; ya NO borra en cascada)",
     # --- Leer un comprobante ---------------------------------------------
     # Los dos endpoints de diagnostico van antes de los que guardan, y no por
     # preferencia: es el orden en el que uno no ensucia la base. Un
@@ -258,6 +296,14 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("POST", "/scan/files/{file_id}/diagnostico"): "4c. DIAGNOSTICO de un archivo ya escaneado, NO guarda",
     ("POST", "/scan/"): "5. Escanear carpeta (SI guarda)",
     ("POST", "/tickets/extract-and-create"): "6. Subir un comprobante (SI guarda)  <- fija {{ ticket_id }}",
+    # La carga por lote usa la MISMA captura que los dos de arriba. La diferencia
+    # no es el lector sino la puerta: viene con `company_id` y con el override de
+    # periodo cerrado, y por eso el nombre lo dice —un "subir varios" cualquiera
+    # no avisaria de que un mes cerrado puede rechazar el lote entero.
+    ("POST", "/expenses/upload-batch"): "6b. Subir un LOTE (misma captura; respeta periodo cerrado)",
+    ("POST", "/expenses/digitalizar-directorio"): (
+        "6c. Digitalizar DIRECTORIO (ruta permitida; reporta extensiones no permitidas)"
+    ),
     # --- Ver y corregir lo leido -----------------------------------------
     ("GET", "/tickets/"): "7. Listar Tickets  <- fija {{ ticket_id }}",
     ("GET", "/tickets/review-queue"): "8. Cola de revision (lo que el sistema NO pudo leer)",
@@ -278,6 +324,16 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("POST", "/tickets/extract"): "t6. Leer SIN gate ni persistencia (solo el resultado)",
     ("PATCH", "/tickets/categoria"): "t7. Clasificar varios de una vez",
     ("DELETE", "/tickets/{ticket_id}"): "t8. Borrar un ticket",
+    ("GET", "/ia-asistida/tickets/{ticket_id}/explicacion"): (
+        "ia1. Explicar un ticket (solo lectura; puede descartarse por numeros inventados)"
+    ),
+    # El copiloto NO escribe SQL libre ni elige la consulta: el servidor mapea la
+    # pregunta a una consulta parametrizada y siempre filtra por X-Company-ID. El
+    # nombre lo dice porque una pregunta en lenguaje natural no deja ver a que
+    # datos va a tocar.
+    ("POST", "/ia/consultar"): (
+        "ia2. Preguntar en lenguaje natural (consulta predefinida; solo lectura)"
+    ),
     ("GET", "/scan/config"): "s1. Configuracion del escaner",
     ("GET", "/scan/ocr"): "s2. Estado del OCR (hay Tesseract?)",
     # El nombre dice LAS DOS preguntas que contesta: configurado e instalado. Un
@@ -289,6 +345,8 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("GET", "/scan/runs/{corrida_id}"): "s5. Detalle de una corrida",
     ("POST", "/scan/files/{file_id}/reprocess"): "s6. Releer UN archivo (SI sobrescribe)",
     ("GET", "/scan/files/{file_id}"): "s7. Detalle de un archivo",
+    ("GET", "/scan/files/{file_id}/documento"): "s7b. Descargar el comprobante original",
+    ("GET", "/scan/files/{file_id}/documento/vista-previa"): "s7c. Vista previa del comprobante",
     # El reset NO es un endpoint de uso normal: da 404 salvo que
     # `TICKETS_SCAN_RESET_HABILITADO=true`, pide contrasena y la frase `BORRAR_YA`,
     # y se niega a borrar si hay un ticket revisado o una compra autorizada. El
@@ -311,6 +369,26 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("GET", "/bank-transactions/{transaction_id}"): "r5e. Ver un movimiento",
     ("PATCH", "/bank-transactions/{transaction_id}"): "r5f. Corregir un movimiento",
     ("DELETE", "/bank-transactions/{transaction_id}"): "r5g. Borrar un movimiento",
+    # --- Catalogo de bancos y lectura de estados -----------------------------
+    # El banco es global y la cuenta es por empresa. Registrar uno no da acceso
+    # a ninguno: las dos altas son de owner/admin y la guardia lo comprueba.
+    # Las respuestas traen SOLO mascaras; el numero completo no sale de la API.
+    ("POST", "/bancos/"): "b1. Registrar banco (catalogo global; solo owner/admin)",
+    ("GET", "/bancos/"): "b2. Bancos registrados",
+    ("PATCH", "/bancos/{banco_id}"): "b3. Corregir un banco",
+    ("POST", "/bancos/{banco_id}/desactivar"): "b4. Dar de baja un banco (deja de identificar estados)",
+    ("POST", "/bancos/cuentas"): "b5. Registrar cuenta de la empresa (solo owner/admin)",
+    ("GET", "/bancos/cuentas"): "b6. Cuentas de la empresa (enmascaradas)",
+    ("PATCH", "/bancos/cuentas/{cuenta_id}"): "b7. Corregir una cuenta",
+    ("POST", "/bancos/cuentas/{cuenta_id}/desactivar"): "b8. Dar de baja una cuenta",
+    # Preview NO guarda y confirmar NO acepta cuenta_id: sale del token firmado.
+    # El nombre lo dice porque correrlas al reves no tiene sentido.
+    ("POST", "/estados-cuenta/preview"): (
+        "e1. Leer estado de cuenta (preview firmado; NO guarda movimientos)"
+    ),
+    ("POST", "/estados-cuenta/confirmar"): (
+        "e2. Confirmar y guardar (cuenta y filas salen del token; la persona firma)"
+    ),
     ("GET", "/reconciliations/export/excel"): "r6. Exportar Excel",
     ("GET", "/reconciliations/export/contpaqi"): "r7. Exportar CONTPAQI",
     ("GET", "/reconciliations/export/generic"): "r8. Exportar generico",
@@ -346,9 +424,18 @@ NOMBRES: dict[tuple[str, str], str] = {
     ("PATCH", "/inventario/productos/{producto_id}"): "i13. Renombrar / verificar / dar de baja",
     # Cuentas. Sin numero correlativo tampoco: es otra etapa.
     ("GET", "/usuarios"): "u1. Cuentas del sistema",
+    ("POST", "/usuarios"): "u0. Alta de cuenta",
     ("GET", "/usuarios/{usuario_id}"): "u2. Ver una cuenta",
     ("PATCH", "/usuarios/{usuario_id}"): "u3. Renombrar / dar de baja  (pide X-Contrasena-Actual)",
     ("POST", "/usuarios/{usuario_id}/contrasena"): "u4. Cambiar contrasena  (pide X-Contrasena-Actual)",
+    # Mantenimiento. Alta de cuenta y rol son DOS pasos: crear la cuenta no da
+    # acceso a ninguna empresa, y el rol sale de X-Company-ID, no del cuerpo.
+    ("GET", "/usuarios/membresias"): "u5. Roles en la empresa activa  <- solo owner/admin",
+    ("POST", "/usuarios/membresias"): "u6. Dar acceso con un rol (pide X-Contrasena-Actual)",
+    ("PATCH", "/usuarios/membresias/{usuario_id}"): "u7. Cambiar rol o quitar acceso (pide X-Contrasena-Actual)",
+    ("POST", "/usuarios/{usuario_id}/contrasena-admin"): (
+        "u8. Reset administrativo de clave (pide X-Contrasena-Actual)"
+    ),
     ("POST", "/auditoria/evento"): "a1. Evento de auditoria  <- navegacion/pantalla",
     # MEDIDO el 2026-10-15: faltaba esta entrada y con ella tres tests en rojo
     # (`test_no_falta_ninguna_entrada_en_nombres`, el que compara la coleccion
@@ -360,6 +447,36 @@ NOMBRES: dict[tuple[str, str], str] = {
     # peticion, y quien lo lea con la coleccion delante lo comprueba en un clic.
     ("GET", "/auditoria"): "a2. Rastro de auditoria  (SOLO perfiles privilegiados; los demas, 403)",
     ("GET", "/sistema/backup"): "s1. Respaldo de la base de datos  (descarga SQL, solo admin)",
+    # Caja chica. El orden sigue el flujo: crear, abrirla, mover dinero,
+    # enviar a revision y cerrar. Un movimiento antes de la caja no tiene
+    # sentido y la coleccion no debe sugerirlo.
+    ("POST", "/caja-chica/"): "cc1. Abrir caja chica  <- fija {{ caja_id }}",
+    ("GET", "/caja-chica/"): "cc2. Listar cajas",
+    ("GET", "/caja-chica/{caja_id}"): "cc3. Ver caja y su kardex",
+    ("PATCH", "/caja-chica/{caja_id}"): "cc4. Corregir nombre / responsable / umbral",
+    ("POST", "/caja-chica/{caja_id}/movimientos"): "cc5. Registrar movimiento  (banco solo si origen_fondo=banco)",
+    ("GET", "/caja-chica/{caja_id}/movimientos"): "cc6. Kardex de la caja",
+    ("POST", "/caja-chica/{caja_id}/en-revision"): "cc7. Enviar a revision (congela movimientos)",
+    ("POST", "/caja-chica/{caja_id}/reabrir"): "cc8. Reabrir una caja en revision",
+    ("POST", "/caja-chica/{caja_id}/cerrar"): "cc9. Cerrar caja (solo desde en_revision)",
+    ("GET", "/caja-chica/{caja_id}/conciliacion-bancaria"): "cc10. Conciliar caja contra el banco (solo lectura)",
+    ("POST", "/duplicados/buscar"): "d1. Buscar duplicado por huella fiscal ANTES de contar el gasto",
+    ("GET", "/duplicados/resumen"): "d2. Resumen de duplicados (total sin contar dos veces)",
+    # El catalogo de cuentas va ANTES de clasificar un ticket: asignar una cuenta
+    # que no existe da 422, y la carpeta no debe invitar a hacerlo al reves. La
+    # siembra es POST porque es una escritura, aunque sea idempotente; un GET
+    # permitiria que un `viewer` escribiera el catalogo solo con mirar.
+    ("POST", "/tipos-gasto/sembrar"): "g1. Sembrar cuentas basicas (POST: es una escritura idempotente)",
+    ("GET", "/tipos-gasto"): "g2. Listar cuentas de la empresa activa",
+    ("POST", "/tipos-gasto"): "g3. Crear una cuenta",
+    ("PATCH", "/tipos-gasto/{tipo_id}"): "g4. Corregir o dar de baja una cuenta (activo=false)",
+    ("PUT", "/tipos-gasto/tickets/cuenta"): "g5. Clasificar la seleccion de una vez (avisa si no clasifico todo)",
+    ("PUT", "/tipos-gasto/tickets/{ticket_id}/cuenta"): "g5b. Asignar cuenta a un ticket (escribe id y texto juntos)",
+    ("PUT", "/tipos-gasto/productos/{producto_id}/cuenta"): "g6. Cuenta por omision de un producto (NO se hereda al gasto)",
+    ("GET", "/tipos-gasto/autorizacion"): "g7. Conteo de autorizaciones",
+    ("GET", "/tipos-gasto/autorizacion/pendientes"): "g8. Cola de autorizacion (datos planos, sin raw_text)",
+    ("POST", "/tipos-gasto/tickets/{ticket_id}/autorizar"): "g9. Autorizar un gasto (firma del token; exige APROBAR)",
+    ("POST", "/tipos-gasto/tickets/{ticket_id}/rechazar"): "g10. Rechazar con motivo (exige APROBAR)",
 }
 
 # Los tres scripts que hacen que la coleccion se sustains sola.
@@ -868,6 +985,12 @@ SIN_AUTH: set[tuple[str, str]] = {
 RUTAS_CON_CONTRASENA: set[tuple[str, str]] = {
     ("PATCH", "/usuarios/{usuario_id}"),
     ("POST", "/usuarios/{usuario_id}/contrasena"),
+    # Las de Mantenimiento firman con la clave del ADMIN, no con la de la cuenta
+    # afectada. `GET /usuarios/membresias` NO entra: leer no compromete a nadie y
+    # pedir la clave para mirar haria que la defensa se dejara de usar.
+    ("POST", "/usuarios/membresias"),
+    ("PATCH", "/usuarios/membresias/{usuario_id}"),
+    ("POST", "/usuarios/{usuario_id}/contrasena-admin"),
 }
 
 

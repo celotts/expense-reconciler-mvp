@@ -29,6 +29,8 @@ import { useEffect, useState } from 'react';
 //
 // El numero no sale de un calculo: sale de medir. `py-2.5` + `text-base`
 // (16/24) = 44. `py-3` + `text-sm` (14/20) = 44.
+export type VarianteDeBoton = 'primary' | 'secondary' | 'danger' | 'ghost' | 'edit' | 'success';
+
 export function Button({ 
   children, 
   onClick, 
@@ -38,12 +40,25 @@ export function Button({
   type = 'button',
   className = '',
   ...props 
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'edit' | 'success'; size?: 'sm' | 'md' }) {
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: VarianteDeBoton; size?: 'sm' | 'md' }) {
   const base = 'rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
   const sizes = {
     sm: 'px-2.5 py-3 sm:py-1.5 text-sm',
     md: 'px-4 py-2.5 sm:py-2',
   };
+  // LA PALETA ES POR CLASE DE ACCION, NO POR PANTALLA.
+  //
+  // El color dice que le pasa al dato; el texto dice que accion es. Por eso son
+  // seis y no una por boton: `edit` (ambar) modifica algo que ya existe,
+  // `danger` (rojo) lo retira, `success` (verde) confirma o cierra,
+  // `secondary` (gris) es neutro, `primary` (azul) es la accion principal de la
+  // pantalla y `ghost` es solo para iconos sueltos (`x` de cerrar un aviso).
+  //
+  // Un boton de fila NO elige variante a mano: usa `BotonAccion` de
+  // `components/BotonAccion.tsx`, que traduce la accion a esta paleta. Si dos
+  // pantallas escriben su propio color, el mismo "Anular" sale gris en la fila y
+  // rojo en el modal, y el rojo deja de avisar. `npm run verify:acciones` lo
+  // comprueba.
   const variants = {
     primary: 'bg-blue-600 text-white hover:bg-blue-700',
     secondary: 'bg-gray-200 text-gray-800 hover:bg-gray-300',
@@ -275,35 +290,109 @@ export function Card({ children, className = '', ...props }: React.HTMLAttribute
 }
 
 // Table
-export function Table({ columns, data, keyField, onRowClick, className = '' }: {
-  columns: { key: string; header: string; render?: (item: any) => React.ReactNode }[];
-  data: any[];
+type FilaTabla = Record<string, React.ReactNode>;
+
+/** Tamano de pagina de TODAS las tablas.
+ *
+ *  Diez filas es el minimo que pedimos: una tabla de 500 tickets se leia en un
+ *  solo bloque y el navegador pintaba 500 `<tr>` antes de que la persona pudiera
+ *  leer la primera. El numero vive aqui y no en cada pantalla para que dos
+ *  tablas no defendan paginas distintas con el mismo conjunto de datos.
+ */
+export const POR_PAGINA = 10;
+
+/** Controles de pagina para una tabla.
+ *
+ *  `total` lo da el servidor, no `data.length`: si se contara lo que vino en la
+ *  pagina, una tabla con 200 filas diria "1 de 1" y no habria forma de llegar a
+ *  las otras 190. Las pantallas que ya traen `total` del backend lo pasan; las
+ *  que no, toman el largo de la pagina y muestran una sola pagina.
+ */
+export function Paginacion({ pagina, porPagina = POR_PAGINA, total, onCambiar, etiqueta = 'registros' }: {
+  pagina: number; porPagina?: number; total: number; onCambiar: (p: number) => void; etiqueta?: string;
+}) {
+  const paginas = Math.ceil(total / porPagina);
+  if (paginas <= 1) return null;
+  return (
+    <div className="flex items-center justify-between mt-3 text-sm">
+      <span className="text-gray-500">
+        Página {pagina + 1} de {paginas} · {total} {etiqueta}
+      </span>
+      <div className="flex gap-2">
+        <Button variant="secondary" size="sm" disabled={pagina === 0} onClick={() => onCambiar(pagina - 1)}>
+          Anterior
+        </Button>
+        <Button variant="secondary" size="sm" disabled={pagina >= paginas - 1} onClick={() => onCambiar(pagina + 1)}>
+          Siguiente
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Columna y sentido de una tabla ordenada EN EL SERVIDOR.
+ *
+ *  La direccion alterna en cada clic. El campo viaja en la URL y se aplica antes
+ *  del `OFFSET`, asi que la pagina 2 sigue el mismo criterio que la 1.
+ */
+export type OrdenTabla = { campo: string; direccion: 'asc' | 'desc' };
+
+export function alternarOrden(actual: OrdenTabla | undefined, campo: string): OrdenTabla {
+  return {
+    campo,
+    direccion: actual?.campo === campo && actual.direccion === 'asc' ? 'desc' : 'asc',
+  };
+}
+
+export function Table<T extends object>({ columns, data, keyField, onRowClick, orden, onOrden, className = '' }: {
+  columns: { key: string; header: string; render?: (item: T) => React.ReactNode; ordenable?: boolean }[];
+  data: T[];
   keyField: string;
-  onRowClick?: (item: any) => void;
+  onRowClick?: (item: T) => void;
+  orden?: OrdenTabla;
+  onOrden?: (campo: string) => void;
   className?: string;
 }) {
+  // La tabla es generica para que quien la usa conserve el tipo de cada fila,
+  // pero `keyField` y `columns[].key` son TEXTO: no hay forma de que TypeScript
+  // sepa que esa clave existe en T. La conversion es local a esas dos lecturas,
+  // no un `any` que se filtre a las columnas ni a `onRowClick`.
+  const comoFila = (item: T): FilaTabla => item as FilaTabla;
   return (
     <div className={`overflow-x-auto ${className}`}>
       <table className="w-full">
-        <thead className="bg-gray-50">
+        <thead className="bg-slate-100 border-b border-slate-200">
           <tr>
             {columns.map(col => (
-              <th key={col.key} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                {col.header}
+              <th key={col.key} className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                {col.ordenable && onOrden ? (
+                  <button
+                    type="button"
+                    onClick={() => onOrden(col.key)}
+                    title={`Ordenar por ${col.header}`}
+                    aria-label={`Ordenar por ${col.header}`}
+                    className="inline-flex items-center gap-1 text-slate-700 hover:text-blue-700"
+                  >
+                    {col.header}
+                    <span aria-hidden>
+                      {orden?.campo === col.key ? (orden.direccion === 'asc' ? '↑' : '↓') : '↕'}
+                    </span>
+                  </button>
+                ) : col.header}
               </th>
             ))}
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-200">
           {data.map(item => (
-            <tr 
-              key={item[keyField]} 
+            <tr
+              key={comoFila(item)[keyField] as React.Key}
               className={onRowClick ? 'cursor-pointer hover:bg-gray-50' : ''}
               onClick={() => onRowClick?.(item)}
             >
               {columns.map(col => (
                 <td key={col.key} className="px-4 py-3 text-sm text-gray-900">
-                  {col.render ? col.render(item) : item[col.key]}
+                  {col.render ? col.render(item) : comoFila(item)[col.key]}
                 </td>
               ))}
             </tr>

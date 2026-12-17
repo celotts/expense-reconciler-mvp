@@ -1,500 +1,381 @@
-"""
-AI Client Service - Unified interface for OpenAI / Azure OpenAI / Ollama / Local embeddings
-"""
+from __future__ import annotations
+
+import json
+import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any
-
-import logging
+from typing import Any, Dict, Optional
 
 import httpx
-from openai import AsyncAzureOpenAI, AsyncOpenAI
-
-# Un modulo que llama a un proveedor externo y no dice nada cuando el proveedor
-# contesta un error: el fallo aparece como "el sistema no lee bien los tickets".
-# Ver el uso en `_ollama_chat_completion`.
-logger = logging.getLogger(__name__)
-
-# `rapidfuzz` se importaba arriba unicamente para `VendorNormalizer`, que se borro
-# el 2026-10-10: la clase se instanciaba y **nadie la llamaba**, asi que "Oxxo",
-# "OXXO" y "OXXO EXPRESS" quedaban como tres proveedores distintos en el tablero
-# (ver `docs/known-issues.md` §12). Con la clase fuera, la dependencia tambien.
-
-# `torch` y `sentence_transformers` se importan DENTRO de la propiedad que los
-# usa, no aqui arriba. Medido: `import sentence_transformers` cuesta 3.83s y
-# `import torch` 0.68s, y este modulo esta en la cadena de vivos de la API
-# (main.py -> api_router -> tickets -> ai_extractor -> ai_client), asi que el
-# coste se pagaba en cada arranque del contenedor.
-#
-# No es "limpiar imports": la razon es que `create_embedding()` no tiene un solo
-# caller. El unico que habia, `vector_search.py`, vivia en `app/modules/expenses/`,
-# que se borro entero (ver `docs/known-issues.md` §3): era codigo muerto y roto,
-# con un `batch_upload` que aceptaba una carpeta del cliente. Este archivo es la
-# ruta de la IA que SI corre (extraccion de comprobantes) y no deberia arrastrar
-# las dependencias de una busqueda vectorial que nadie ejecuta.
-#
-# OJO: esto NO es una regla para el codigo que viene. Si un dia hay un caller
-# real de `create_embedding()`, los imports suben aqui con su medicion —3.83s y
-# 0.68s no son numeros inventados—, y la pregunta pasa a ser si ese caller
-# pertenece a la cadena de vivos o no.
-#
-# El typing del atributo queda como cadena para no necesitar el import:
-# `from __future__ import annotations` no ayuda en anotaciones de atributo
-# evaluadas en tiempo de ejecucion, asi que se cita el nombre y ya.
-if TYPE_CHECKING:  # pragma: no cover - solo para el editor
-    from sentence_transformers import SentenceTransformer
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
+
 
 class AIProvider(str, Enum):
-    OPENAI = "openai"
-    AZURE = "azure"
     OLLAMA = "ollama"
-    LOCAL = "local"
+    OPENAI = "openai"
 
 
 @dataclass
 class AIResponse:
     content: str
-    tokens_used: int
-    model: str
-    provider: AIProvider
+    tokens_used: int = 0
+    model: str = ""
+    provider: AIProvider | str = AIProvider.OLLAMA
 
 
-class AIClient:
-    """Unified client for OpenAI, Azure OpenAI, and local models"""
+class OllamaVisionClient:
+    # La ruta viva (`ai_extractor.AIExtractor`) decide que modelos pedir segun
+    # este atributo. Sin el, caia al default `openai` y pedia `gpt-4o` a Ollama.
+    _provider = AIProvider.OLLAMA
 
-    def __init__(self):
-        self._openai_client: AsyncOpenAI | None = None
-        self._azure_client: AsyncAzureOpenAI | None = None
-        self._ollama_client: httpx.AsyncClient | None = None
-        self._local_embedding_model: "SentenceTransformer | None" = None
-        self._provider = self._detect_provider()
-
-    def _detect_provider(self) -> AIProvider:
-        if settings.OLLAMA_ENABLED and settings.OLLAMA_BASE_URL:
-            return AIProvider.OLLAMA
-        elif settings.AZURE_OPENAI_ENDPOINT and settings.AZURE_OPENAI_API_KEY:
-            return AIProvider.AZURE
-        elif settings.OPENAI_API_KEY:
-            return AIProvider.OPENAI
-        return AIProvider.LOCAL
-
-    @property
-    def openai_client(self) -> AsyncOpenAI:
-        if self._openai_client is None:
-            if not settings.OPENAI_API_KEY:
-                raise ValueError("OPENAI_API_KEY not configured")
-            self._openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-        return self._openai_client
-
-    @property
-    def azure_client(self) -> AsyncAzureOpenAI:
-        if self._azure_client is None:
-            if not settings.AZURE_OPENAI_ENDPOINT or not settings.AZURE_OPENAI_API_KEY:
-                raise ValueError("Azure OpenAI not configured")
-            self._azure_client = AsyncAzureOpenAI(
-                azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
-                api_key=settings.AZURE_OPENAI_API_KEY,
-                api_version=settings.AZURE_OPENAI_API_VERSION,
-            )
-        return self._azure_client
-
-    @property
-    def local_embedding_model(self) -> "SentenceTransformer":
-        # Import perezoso, con el motivo escrito en el import de arriba. Este es
-        # el UNICO sitio del repo que necesita torch, y solo se llega aqui
-        # llamando a create_embedding(), que no tiene callers.
-        if self._local_embedding_model is None:
-            import torch
-            from sentence_transformers import SentenceTransformer
-
-            self._local_embedding_model = SentenceTransformer(
-                settings.LOCAL_EMBEDDING_MODEL,
-                device="cuda" if torch.cuda.is_available() else "cpu"
-            )
-        return self._local_embedding_model
-
-    @property
-    def ollama_client(self) -> httpx.AsyncClient:
-        # `is None` y no `hasattr`: el atributo se declara en `__init__` como los
-        # otros dos clientes. La version anterior lo creaba solo la primera vez
-        # que se pedia, con `hasattr`, y el type checker no podia deducir su tipo
-        # —no hay nada que ejecutar para comprobarlo y el aviso queda en un
-        # archivo donde nunca se va a ver.
-        if self._ollama_client is None:
-            self._ollama_client = httpx.AsyncClient(
-                base_url=settings.OLLAMA_BASE_URL,
-                timeout=httpx.Timeout(settings.OLLAMA_TIMEOUT, connect=10.0)
-            )
-        return self._ollama_client
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        model_name: Optional[str] = None,
+    ):
+        # La URL y el modelo vienen de la configuracion, no de un literal: el
+        # cliente module-level se crea al importar, dentro del contenedor Ollama
+        # esta en `http://ollama:11434` y `localhost` no es el proveedor.
+        self.base_url = (
+            base_url
+            or getattr(settings, "OLLAMA_BASE_URL", None)
+            or "http://localhost:11434"
+        )
+        self.model_name = (
+            model_name
+            or getattr(settings, "OLLAMA_VISION_MODEL", None)
+            or "qwen2.5-vl:7b"
+        )
 
     async def chat_completion(
         self,
         messages: list[dict[str, Any]],
-        model: str | None = None,
-        temperature: float = 0.1,
-        max_tokens: int = 2000,
-        response_format: dict | None = None,
+        model: Optional[str] = None,
+        temperature: float = 0.0,
+        max_tokens: int = 512,
+        response_format: Any = None,
     ) -> AIResponse:
-        """Chat completion using configured provider"""
-        model = model or settings.OPENAI_MODEL
+        """Complecion usada por la cascada viva de captura.
 
-        if self._provider == AIProvider.AZURE:
-            deployment = settings.AZURE_OPENAI_DEPLOYMENT or model
-            response = await self.azure_client.chat.completions.create(
-                model=deployment,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format=response_format,
-            )
-            return AIResponse(
-                content=response.choices[0].message.content or "",
-                tokens_used=response.usage.total_tokens if response.usage else 0,
-                model=model,
-                provider=AIProvider.AZURE,
-            )
+        `AIExtractor` llama a este metodo tanto para texto como para vision y
+        espera un `AIResponse` (`.content`, `.model`, `.provider`), no el dict
+        crudo que devuelve `extract_receipt_data`. Antes el metodo no existia:
+        con `AI_ENABLED=true` cada lectura que llegaba al modelo moria con
+        `AttributeError` antes de hacer una sola peticion.
 
-        elif self._provider == AIProvider.OPENAI:
-            response = await self.openai_client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format=response_format,
-            )
-            return AIResponse(
-                content=response.choices[0].message.content or "",
-                tokens_used=response.usage.total_tokens if response.usage else 0,
-                model=model,
-                provider=AIProvider.OPENAI,
-            )
+        El timeout es el configurado, no los 60 s del metodo heredado: una foto
+        de ticket tarda mas que eso en una maquina de 16 GB y un timeout corto
+        convertia la lentitud en un fallo de red.
+        """
+        target_model = model or self.model_name
+        url = f"{self.base_url.rstrip('/')}/api/chat"
+        payload: dict[str, Any] = {
+            "model": target_model,
+            "messages": messages,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "keep_alive": getattr(settings, "OLLAMA_KEEP_ALIVE", "5m"),
+            },
+            "stream": False,
+        }
+        if response_format == "json" or (
+            isinstance(response_format, dict)
+            and response_format.get("type") == "json_object"
+        ):
+            payload["format"] = "json"
 
-        elif self._provider == AIProvider.OLLAMA:
-            return await self._ollama_chat_completion(
-                messages, model, temperature, max_tokens, response_format
-            )
+        async with httpx.AsyncClient(timeout=getattr(settings, "OLLAMA_TIMEOUT", 600.0)) as client:
+            response: Any = None
+            try:
+                response = await client.post(url, json=payload)
+                response.raise_for_status()
+                data = response.json() if response.content else {}
+                message = data.get("message") if isinstance(data, dict) else None
+                content = message.get("content", "") if isinstance(message, dict) else ""
+                return AIResponse(
+                    content=str(content),
+                    tokens_used=int(data.get("eval_count") or 0) if isinstance(data, dict) else 0,
+                    model=str(data.get("model") or target_model) if isinstance(data, dict) else target_model,
+                    provider=AIProvider.OLLAMA,
+                )
+            except httpx.HTTPStatusError as exc:
+                cuerpo = ""
+                for fuente in (response, getattr(exc, "response", None)):
+                    if fuente is not None and getattr(fuente, "text", None):
+                        cuerpo = str(fuente.text)
+                        break
+                logger.error(
+                    "Error HTTP del proveedor Ollama (%s) en %s: %s - cuerpo: %s",
+                    target_model,
+                    url,
+                    exc,
+                    cuerpo,
+                )
+                raise
 
-        raise ValueError("No LLM provider configured (need OPENAI_API_KEY, Azure, or Ollama)")
+    async def extract_receipt_data(self, image_base64: str) -> Dict[str, Any]:
+        """
+        Envía la imagen procesada al modelo local en Ollama con temperature 0.0
+        y formato JSON estricto para extraer los datos de la factura/recibo.
+        """
+        url = f"{self.base_url}/api/chat"
+
+        prompt = (
+            "Eres un extractor experto de datos contables y fiscales para México y Chile. "
+            "Analiza la imagen del ticket o factura proporcionada y extrae la información solicitada "
+            "estrictamente en el siguiente formato JSON puro, sin texto adicional ni bloques markdown:\n"
+            "{\n"
+            '  "country": "MEX o CHL",\n'
+            '  "comercio": "Nombre del establecimiento",\n'
+            '  "identificacion_fiscal": "RFC o RUT del comercio",\n'
+            '  "fecha": "YYYY-MM-DD",\n'
+            '  "items": [\n'
+            "    {\n"
+            '      "name": "Nombre del producto",\n'
+            '      "price": 0.00,\n'
+            '      "quantity": 1\n'
+            "    }\n"
+            "  ],\n"
+            '  "subtotal": 0.00,\n'
+            '  "tax": 0.00,\n'
+            '  "total": 0.00,\n'
+            '  "metodo_pago": "Efectivo / Tarjeta / Transferencia",\n'
+            '  "link_o_folio_facturacion": null\n'
+            "}"
+        )
+
+        payload = {
+            "model": self.model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                    "images": [image_base64],
+                }
+            ],
+            "format": "json",
+            "options": {
+                "temperature": 0.0,
+            },
+            "stream": False,
+        }
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            try:
+                response = await client.post(url, json=payload)
+                response.raise_for_status()
+                result_data = response.json()
+
+                content_str = result_data.get("message", {}).get("content", "{}")
+                parsed_json = json.loads(content_str)
+                return parsed_json
+
+            except httpx.HTTPStatusError as e:
+                logger.error(
+                    "Error HTTP al comunicarse con Ollama: %s - %s",
+                    e.response.status_code,
+                    e.response.text,
+                )
+                raise RuntimeError(
+                    f"Fallo en el servicio de IA local: {e.response.text}"
+                ) from e
+            except httpx.RequestError as e:
+                logger.error("Error de conexión con Ollama: %s", e)
+                raise RuntimeError(
+                    "No se pudo conectar con el servicio de IA local (Ollama)."
+                ) from e
+            except json.JSONDecodeError as e:
+                logger.error("El modelo no devolvió un JSON válido: %s", e)
+                raise ValueError(
+                    "La respuesta de Ollama no pudo ser decodificada como JSON."
+                ) from e
+
+
+class AIClient:
+    """Cliente de compatibilidad para completions locales y carga perezosa de embeddings."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        embedding_model_name: str = "all-MiniLM-L6-v2",
+    ):
+        self.base_url = (
+            base_url
+            or getattr(settings, "OLLAMA_BASE_URL", None)
+            or "http://localhost:11434"
+        )
+        self.model = model or getattr(settings, "OLLAMA_MODEL", "llama3.1:8b")
+        self.embedding_model_name = embedding_model_name
+        self._local_embedding_model: Any = None
+        self._ollama_client: Any = None
+
+    @property
+    def local_embedding_model(self) -> Any:
+        if self._local_embedding_model is None:
+            from sentence_transformers import SentenceTransformer
+
+            self._local_embedding_model = SentenceTransformer(self.embedding_model_name)
+        return self._local_embedding_model
 
     async def _ollama_chat_completion(
         self,
         messages: list[dict[str, Any]],
-        model: str | None,
-        temperature: float,
-        max_tokens: int,
-        response_format: dict | None,
-    ) -> AIResponse:
-        """Chat completion using Ollama local LLM, with vision (base64 image) support."""
-        model = model or settings.OLLAMA_MODEL
-
-        ollama_messages = []
-        for msg in messages:
-            content = msg.get("content", "")
-            images: list[str] = []
-            if isinstance(content, list):
-                text_parts = []
-                for part in content:
-                    if not isinstance(part, dict):
-                        continue
-                    if part.get("type") == "text":
-                        text_parts.append(part.get("text", ""))
-                    elif part.get("type") == "image_url":
-                        url = part.get("image_url", {}).get("url", "")
-                        if "base64," in url:
-                            images.append(url.split("base64,", 1)[1])
-                content = "\n".join(text_parts)
-            elif isinstance(content, str):
-                content = content
-            else:
-                content = str(content)
-            ollama_msg: dict[str, Any] = {
-                "role": msg.get("role", "user"),
-                "content": content,
-            }
-            if images:
-                ollama_msg["images"] = images
-            ollama_messages.append(ollama_msg)
-
-        payload = {
-            "model": model,
-            "messages": ollama_messages,
-            "stream": False,
-            # MEDIDO el 2026-10-13: esto estaba en "30m" fijo. Con un modelo de
-            # vision de 3.2 GB, eso dejaba el modelo cargado media hora DESPUES
-            # de la ultima foto, y en una maquina de 18 GB el swap llegaba al
-            # 94% (11 de 12 GB). El usuario decia que la laptop se calentaba,
-            # y la causa no era el modelo inferiendo: era el modelo OCUPADO
-            # cuando ya no hacia falta.
-            #
-            # Sale de `settings` y no de aqui para que se pueda bajar a "0" en
-            # una maquina chica sin editar codigo. Ver `OLLAMA_KEEP_ALIVE`.
-            "keep_alive": settings.OLLAMA_KEEP_ALIVE,
+        model: Optional[str] = None,
+        temperature: float = 0.0,
+        max_tokens: int = 512,
+        response_format: Any = None,
+    ) -> dict[str, Any]:
+        target_model = model or self.model
+        url = f"{self.base_url.rstrip('/')}/api/chat"
+        payload: dict[str, Any] = {
+            "model": target_model,
+            "messages": messages,
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
-                "num_ctx": 8192,
             },
+            "stream": False,
         }
+        if response_format == "json" or (
+            isinstance(response_format, dict) and response_format.get("type") == "json_object"
+        ):
+            payload["format"] = "json"
 
-        if response_format and response_format.get("type") == "json_object":
-            # gemma + format:json produces broken output; the parser handles
-            # fenced JSON without forcing ollama's strict format.
-            pass
+        client = self._ollama_client
+        owns_client = client is None
+        if owns_client:
+            client = httpx.AsyncClient(timeout=60.0)
 
-        response = await self.ollama_client.post("/api/chat", json=payload)
-        if response.status_code >= 400:
-            # ## POR QUE SE LOGUEA EL CUERPO Y NO SOLO EL ESTADO
-            #
-            # MEDIDO el 2026-10-15 con `IMG_4409.heic`: la llamada a vision devolvio
-            # **500 dos veces seguidas** y la app registra
-            #
-            #     Server error '500 Internal Server Error' for url
-            #     'http://ollama:11434/api/chat'
-            #
-            # que no dice nada. El 500 de Ollama puede ser contexto excedido,
-            # memoria, o el modelo que no cabe; el mensaje lo dice y el estado no.
-            # `raise_for_status()` tira una excepcion que solo lleva la URL, asi
-            # que el motivo del proveedor se perdia en el camino.
-            #
-            # Con 500 y ninguna pista, lo unico que se puede hacer es repetir a
-            # ciegas, y repetir a ciegas es lo que se estaba haciendo: la tercera
-            # llamada si funciono y devolvio `279.93`, la verdad, sin que nadie
-            # supiera por que las dos anteriores no.
-            #
-            # Es el mismo motivo por el que `_modelos_del_proveedor` devuelve el
-            # error como texto y no solo un `None`: "no respondio" y "respondio
-            # esto" piden acciones distintas.
+        response: Any = None
+        try:
+            response = await client.post(url, json=payload)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            cuerpo = ""
+            for fuente in (response, getattr(exc, "response", None)):
+                if fuente is not None and getattr(fuente, "text", None):
+                    cuerpo = str(fuente.text)
+                    break
             logger.error(
-                "el proveedor devolvio %s: %s",
-                response.status_code,
-                (response.text or "")[:500],
+                "Error HTTP del proveedor Ollama (%s) en %s: %s - cuerpo: %s",
+                target_model,
+                url,
+                exc,
+                cuerpo,
             )
-        response.raise_for_status()
-        data = response.json()
-
-        content = data.get("message", {}).get("content", "")
-
-        return AIResponse(
-            content=content,
-            tokens_used=data.get("eval_count", 0) + data.get("prompt_eval_count", 0),
-            model=model,
-            provider=AIProvider.OLLAMA,
-        )
-
-    async def create_embedding(self, text: str) -> list[float]:
-        """Create embedding using configured provider"""
-        if self._provider == AIProvider.AZURE and settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT:
-            response = await self.azure_client.embeddings.create(
-                model=settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
-                input=text,
-            )
-            return response.data[0].embedding
-
-        elif self._provider == AIProvider.OPENAI:
-            response = await self.openai_client.embeddings.create(
-                model=settings.OPENAI_EMBEDDING_MODEL,
-                input=text,
-            )
-            return response.data[0].embedding
-
-        # Local fallback
-        embedding = self.local_embedding_model.encode(text, convert_to_tensor=False)
-        return embedding.tolist()
-
-    async def create_embeddings_batch(self, texts: list[str]) -> list[list[float]]:
-        """Create embeddings for multiple texts efficiently"""
-        if self._provider == AIProvider.AZURE and settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT:
-            response = await self.azure_client.embeddings.create(
-                model=settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
-                input=texts,
-            )
-            return [d.embedding for d in response.data]
-
-        elif self._provider == AIProvider.OPENAI:
-            response = await self.openai_client.embeddings.create(
-                model=settings.OPENAI_EMBEDDING_MODEL,
-                input=texts,
-            )
-            return [d.embedding for d in response.data]
-
-        # Local fallback - batch encode
-        embeddings = self.local_embedding_model.encode(texts, convert_to_tensor=False)
-        return embeddings.tolist()
+            raise
+        finally:
+            if owns_client and hasattr(client, "aclose"):
+                await client.aclose()
 
 
-# Global instances
-ai_client = AIClient()
+ai_client = OllamaVisionClient()
+
 
 async def _modelos_del_proveedor(base_url: str) -> tuple[list[str] | None, str | None]:
-    """Los modelos que Ollama dice tener. `(lista, None)` o `(None, motivo)`.
-
-    No lanza: un proveedor caido es una respuesta, no un 500. Y por eso devuelve
-    `None` y no `[]` cuando no pudo preguntar — la diferencia entre "no hay
-    modelos" y "no se pudo saber" es la misma que hace falta en
-    `ocr.disponibilidad`, y confundirla hace que un Ollama apagado parezca un
-    contenedor sin modelos.
-    """
-    if not base_url:
-        return None, "OLLAMA_BASE_URL esta vacio"
+    """Consulta `/api/tags` del proveedor y devuelve `(modelos, error)`."""
+    url = f"{base_url.rstrip('/')}/api/tags"
     try:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.get(f"{base_url.rstrip('/')}/api/tags")
-            r.raise_for_status()
-            datos = r.json()
-        return [m.get("name", "") for m in datos.get("models", [])], None
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            data = response.json() if response.content else {}
+        modelos = [
+            item.get("name", "")
+            for item in data.get("models", [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+        return modelos, None
     except Exception as exc:
+        logger.warning("No se pudieron listar modelos en %s: %s", url, exc)
         return None, f"no se pudo consultar {base_url}: {exc}"
 
 
-async def disponibilidad() -> dict[str, object]:
-    """Que modelo esta CONFIGURADO, y si de verdad esta DISPONIBLE ahora.
+def _esta_instalado(modelo_configurado: str, modelos_instalados: list[str]) -> bool:
+    """Compara nombres de modelos respetando etiquetas (`:latest`, `:tag`, etc.)."""
+    base_cfg = modelo_configurado.split(":", 1)[0]
+    for instalado in modelos_instalados:
+        if instalado == modelo_configurado or instalado.startswith(f"{modelo_configurado}:"):
+            return True
+        if ":" not in modelo_configurado and instalado.split(":", 1)[0] == base_cfg:
+            return True
+    return False
 
-    Son dos preguntas y por eso son dos campos. `configurado` sale de la `.env` sin
-    preguntar a nadie; `modelos_instalados` le pregunta al proveedor. Un booleano
-    diria "la IA funciona" con la mitad de la verdad.
 
-    ## POR QUE EXISTE, CON EL CASO QUE LO MOTIVO
+async def disponibilidad() -> Dict[str, Any]:
+    """Reporta configuración, modelos instalados, faltantes y disponibilidad real."""
+    modelo_texto = getattr(settings, "OLLAMA_MODEL", "llama3.1:8b")
+    modelo_vision = getattr(settings, "OLLAMA_VISION_MODEL", ai_client.model_name)
+    base_url = (
+        getattr(settings, "OLLAMA_BASE_URL", None)
+        or ai_client.base_url
+        or "http://localhost:11434"
+    )
 
-    MEDIDO en esta maquina: la `.env` declara `OLLAMA_MODEL=qwen2.5:3b` y
-    `OLLAMA_VISION_MODEL=moondream`. En el contenedor **solo esta `moondream`**:
+    configurado = {
+        "modelo_texto": modelo_texto,
+        "modelo_vision": modelo_vision,
+    }
+    modelos_configurados = list(dict.fromkeys([m for m in (modelo_texto, modelo_vision) if m]))
 
-        NAME                ID              SIZE     MODIFIED
-        moondream:latest    55fc3abd3867    1.7 GB   2 days ago
-
-    Ese modelo de texto no habia contestado ni una vez, y no habia forma de
-    enterarse: el OCR de cada comprobante sale identico con los dos motores
-    instalados, y `confidence_source` dice `llm` para todos. Lo unico que cambia
-    es cuando la cascada cae al ultimo escalon, y ahi el sintoma es un
-    `ConnectionError` en un log que nadie abre.
-
-    ## POR QUE FALTA UN MODELO NO MARCA ERROR
-
-    Configurar `OLLAMA_MODEL=qwen2.5:3b` sin descargarlo es una situacion
-    valida —el modelo de vision puede servir y el de texto no hacer falta para lo
-    que se esta escaneando—. Marcarlo como falla apagaria el indicador de "la IA
-    funciona" por un motivo que no afecta al escaneo.
-
-    Lo que se expone es `faltan`: lo que se configuro y no esta. La accion la
-    decide quien lee, no esta funcion. Por eso `como_instalar` trae el nombre del
-    modelo dentro: un `ollama pull` sin argumentos es media hora de diagnostica.
-
-    ## EL `faltan` VACIO, Y POR QUE ESTA MEDIDO (2026-10-15)
-
-    Este endpoint se escribio para el caso exacto de "el modelo esta configurado
-    y no existe". Y no lo hacia: para **Ollama** el calculo estaba cortocircuitado
-    con un `pass`, de modo que `faltan` era SIEMPRE la lista vacia — el `else`
-    que hacia el calculo era codigo muerto —, y `disponible` se calcularia con
-    `instalados is None or not error`, o sea **verdadero** con cero modelos.
-
-    MEDIDO en esta maquina, con lo que responde la API viva:
-
-        {
-          "configurado": {"modelo_texto": "moondream", "modelo_vision": "qwen2.5vl:3b"},
-          "modelos_instalados": [],        <- no hay NINGUNO
-          "faltan": [],                    <- y aun asi dice que no falta nada
-          "disponible": true               <- y dice que esta disponible
+    if not getattr(settings, "AI_ENABLED", True):
+        return {
+            "available": False,
+            "disponible": False,
+            "provider": AIProvider.OLLAMA.value,
+            "model": modelo_vision,
+            "base_url": base_url,
+            "configurado": configurado,
+            "modelos_instalados": None,
+            "faltan": [],
+            "como_instalar": [],
+            "error": "AI_ENABLED=false: el servicio de IA está desactivado",
         }
 
-    O sea: el unico sintoma de que la IA no iba a contestar —"no hay modelo"— se
-    reportaba como si la IA estuviera bien. Y las fotos se leian solo con
-    Tesseract, que es el unico escalon que queda cuando no hay modelo: el
-    techo de exactitud del sistema pasaba a ser el del OCR sin que ninguna
-    pantalla lo dijera. `EstadoDeIa` en el front **solo aparece si hay algo que
-    arreglar**, asi que con `faltan` vacio no aparecia nada.
+    instalados, error_red = await _modelos_del_proveedor(base_url)
 
-    Lo que se cambio, y es lo minimo:
-      - `faltan` se calcula **siempre**, sin el caso especial de Ollama. El
-        corte por etiqueta (`moondream` = `moondream:latest`) ya lo hacia la
-        comparacion de nombres, y por eso la excepcion no era necesaria.
-      - `disponible` pregunta si **alguno** de los modelos configurados esta
-        instalado. Con `modelos_instalados: []` no hay nada que conteste a una
-        pregunta, y por eso no se puede decir que la IA esta disponible.
+    if instalados is None:
+        mensaje_error = error_red or f"no se pudo consultar {base_url}"
+        return {
+            "available": False,
+            "disponible": False,
+            "provider": AIProvider.OLLAMA.value,
+            "model": modelo_vision,
+            "base_url": base_url,
+            "configurado": configurado,
+            "modelos_instalados": None,
+            "faltan": [],
+            "como_instalar": [],
+            "error": mensaje_error,
+        }
 
-    Y NO se cambia el criterio de "un modelo que falta no es un error": eso se
-    sostiene. Lo que se corrige es que la lista de los que faltan **no sea
-    siempre vacia**.
-    """
-    from app.core.config import settings
+    faltan = [m for m in modelos_configurados if not _esta_instalado(m, instalados)]
+    como_instalar = [f"ollama pull {m}" for m in faltan]
+    hay_alguno_instalado = len(faltan) < len(modelos_configurados)
 
-    proveedor = ai_client._detect_provider()
-
-    configurado: dict[str, object] = {
-        "proveedor": proveedor.value,
-        "ai_habilitado": settings.AI_ENABLED,
-        "modelo_texto": None,
-        "modelo_vision": None,
-    }
-    if proveedor is AIProvider.OLLAMA:
-        configurado["modelo_texto"] = settings.OLLAMA_MODEL
-        configurado["modelo_vision"] = settings.OLLAMA_VISION_MODEL
-    elif proveedor is AIProvider.AZURE:
-        configurado["modelo_texto"] = settings.AZURE_OPENAI_DEPLOYMENT
-    elif proveedor is AIProvider.OPENAI:
-        configurado["modelo_texto"] = settings.OPENAI_MODEL
-
-    instalados: list[str] | None = None
-    error: str | None = None
-    if not settings.AI_ENABLED:
-        error = "AI esta apagado (AI_ENABLED=false)"
-    elif proveedor is AIProvider.OLLAMA:
-        instalados, error = await _modelos_del_proveedor(settings.OLLAMA_BASE_URL)
-
-    # Lo CONFIGURADO y no INSTALADO. Se calcula para cualquier proveedor: el caso
-    # especial de Ollama que hubo aqui lo dejaba siempre vacio, que es justo el
-    # fallo que este endpoint existe para reportar.
-    #
-    # La comparacion es por nombre SIN etiqueta (`moondream` contra
-    # `moondream:latest`), porque `ollama list` siempre devuelve la etiqueta y la
-    # `.env` muchas veces no la trae.
-    faltan: list[str] = []
-    if instalados is not None:
-        base = {n.split(":")[0] for n in instalados}
-        for clave in ("modelo_texto", "modelo_vision"):
-            nombre = configurado.get(clave)
-            if nombre and str(nombre).split(":")[0] not in base:
-                faltan.append(str(nombre))
-
-    # "Disponible" es "nadie dijo que haya un problema", y el problema lo dice
-    # `error`.
-    #
-    # ## POR QUE AQUI NO HAY UN `and hay_alguno`
-    #
-    # Seria codigo muerto, y se comprobo por mutacion. La rama de arriba pone
-    # `error` exactamente cuando `hay_alguno` es falso, o sea que
-    # `not error and hay_alguno` y `not error` dan **lo mismo** siempre. La
-    # version con las dos condiciones recibio la mutacion y no cambio ni un
-    # resultado: una defensa que no puede cambiar el veredicto no esta
-    # defendiendo, y este proyecto las quita en vez de dejarlas (el caso de
-    # `fecha` en `MARCA_DEL_COMPROBANTE_RE`).
-    #
-    # La condicion que decide es el `error` de arriba, y esa si esta probada:
-    # `test_hay_modelos_pero_ninguno_de_los_configurados`.
-    #
-    # Y `instalados is None` es "no se pudo preguntar", que NO es lo mismo que
-    # "no hay modelos": en el primero tampoco se puede afirmar disponibilidad, y
-    # en el segundo se acaba de ver la lista vacia.
-    base = {n.split(":")[0] for n in (instalados or [])}
-    hay_alguno = any(
-        str(configurado.get(clave)).split(":")[0] in base
-        for clave in ("modelo_texto", "modelo_vision")
-        if configurado.get(clave)
-    )
-    if error is None and not hay_alguno:
-        error = (
-            "ningun modelo configurado esta instalado en el proveedor: "
-            + (", ".join(faltan) or "no hay modelos configurados")
+    error_msg: Optional[str] = None
+    if not hay_alguno_instalado:
+        error_msg = (
+            "Ninguno de los modelos configurados está instalado en Ollama "
+            f"(faltan: {', '.join(faltan)})"
         )
 
     return {
+        "available": hay_alguno_instalado,
+        "disponible": hay_alguno_instalado,
+        "provider": AIProvider.OLLAMA.value,
+        "model": modelo_vision,
+        "base_url": base_url,
         "configurado": configurado,
         "modelos_instalados": instalados,
+        "installed_models": instalados,
         "faltan": faltan,
-        "disponible": bool(settings.AI_ENABLED and not error),
-        "error": error,
-        "como_instalar": [f"ollama pull {m}" for m in faltan],
+        "como_instalar": como_instalar,
+        "error": error_msg,
     }

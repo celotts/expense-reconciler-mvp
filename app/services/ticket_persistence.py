@@ -33,6 +33,12 @@ from app.models.ticket import TicketModel
 from app.services.accuracy_service import en_muestra
 from app.services.confidence_gate import compute_source_hash, gate_ticket
 from app.services.document_service import guardar_documento
+from app.services.deducibilidad_mx import evaluar_deducibilidad
+from app.services.sat_validator import errores_de_validacion, evaluar_riesgo_sat
+from app.services.duplicados_service import (
+    buscar_duplicados_fiscales,
+    calcular_hash_del_ticket,
+)
 from app.services.inventario_service import registrar_compra
 from app.services.parser_service import TicketExtractionResult
 
@@ -124,6 +130,16 @@ async def persistir_extraccion(
     # leido con regex aparecia como lectura de modelo. Sin esa verdad no hay
     # forma de medir la exactitud de la IA, porque se promedia la IA con un
     # regex que casi nunca falla.
+    # El escudo del SAT se consulta ANTES del gate y con la empresa ya resuelta.
+    # Un fallo de red no lanza: `evaluar_riesgo_sat` devuelve lo que sabe, y lo
+    # que no sabe se escribe como `cfdi_status_no_verificado` para que el
+    # automatismo no responda por un folio que nadie confirmo.
+    riesgo_sat = await evaluar_riesgo_sat(
+        rfc_emisor=extracted.provider_tax_id,
+        uuid_fiscal=extracted.uuid_fiscal,
+        total=str(extracted.total_amount),
+    )
+
     decision = gate_ticket(
         provider_name=extracted.provider_name,
         total_amount=extracted.total_amount,
@@ -140,8 +156,34 @@ async def persistir_extraccion(
         ieps_amount=extracted.ieps_amount,
         confidence=extracted.confidence,
         source=extracted.confidence_source,
+        # El 69-B y el CFDI cancelado caen como checks rotos: nunca AUTO_APROBADO.
+        sat_errors=errores_de_validacion(riesgo_sat),
     )
     source_hash = compute_source_hash(content)
+
+    # La decision fiscal se toma con lo que el comprobante declara, no con lo
+    # que el gate opino de la lectura. Son dos preguntas distintas: un ticket
+    # perfectamente leido puede ser NO_DEDUCIBLE por pagarse en efectivo, y uno
+    # que el gate mando a revision puede ser DEDUCIBLE si trae CFDI y se pago
+    # con tarjeta. Mezclarlas haria que la cola de revision y el reporte de
+    # pendientes de facturar dijeran cosas contradictorias sobre el mismo papel.
+    #
+    # `tiene_cfdi` mira el folio fiscal del timbre, no `confidence_source`:
+    # un XML que no era CFDI cae a la cascada de texto conservando el origen
+    # `xml`, y contar eso como factura afirmaria algo que el SAT no respalda.
+    deducibilidad = evaluar_deducibilidad(
+        total=extracted.total_amount,
+        forma_pago=extracted.forma_pago_sat,
+        tiene_cfdi=extracted.uuid_fiscal is not None,
+        conceptos=extracted.items or (),
+    )
+    if deducibilidad.motivos:
+        logger.info(
+            "ticket %s con deducibilidad %s: %s",
+            extracted.provider_name,
+            deducibilidad.estado.value,
+            ", ".join(deducibilidad.motivos),
+        )
 
     # Idempotencia de carga masiva: el mismo archivo no crea dos tickets.
     #
@@ -162,14 +204,47 @@ async def persistir_extraccion(
     if dup is not None:
         return dup
 
+    # Los valores resueltos se calculan UNA vez: la huella fiscal se comprueba
+    # con los mismos numeros que se van a guardar. Si el aviso usara los crudos
+    # y el INSERT los normalizados, dos campos podarian contar historias
+    # distintas del mismo papel.
+    fecha_ticket = extracted.expense_date or date.today()
+    total_ticket = _al_rango_de_la_columna(
+        extracted.total_amount, cero_si_no_aplica=True
+    )
+    fiscal_ticket = extracted.identificacion_fiscal or extracted.provider_tax_id
+    # Aviso, no bloqueo. Con OCR al 60% del total, rechazar por una huella
+    # parecida tiraria comprobantes validos; dejar de avisar dejaria contar dos
+    # veces el mismo papel sin que nadie lo sepa. Ver `duplicados_service`.
+    duplicados_fiscales = await buscar_duplicados_fiscales(
+        db,
+        company_id=company_id,
+        identificacion_fiscal=fiscal_ticket,
+        fecha=fecha_ticket,
+        folio=extracted.folio,
+        total=total_ticket,
+    )
+
     ticket = TicketModel(
         company_id=company_id,
         provider_name=extracted.provider_name or UNKNOWN_PROVIDER,
         provider_tax_id=extracted.provider_tax_id,
+        # Los campos fiscales del papel se guardan: sin folio, la huella que
+        # calculamos abajo no podria distinguir dos comprobantes distintos del
+        # mismo comercio, fecha y total.
+        identificacion_fiscal=extracted.identificacion_fiscal,
+        folio=extracted.folio,
+        # Los datos del CFDI, tal como los declaro el XML. `None` en toda la
+        # ruta OCR y en la manual: no es "no se pudo leer", es "no hay CFDI".
+        uuid_fiscal=extracted.uuid_fiscal,
+        uso_cfdi=extracted.uso_cfdi,
+        metodo_pago_sat=extracted.metodo_pago_sat,
+        forma_pago_sat=extracted.forma_pago_sat,
+        estado_deducibilidad=deducibilidad.estado.value,
         # Los importes pasan por `_al_rango_de_la_columna`. Ver la razon entera
         # en esa funcion: el problema que evita NO es un total equivocado, es un
         # **comprobante perdido en silencio**.
-        total_amount=_al_rango_de_la_columna(extracted.total_amount, cero_si_no_aplica=True),
+        total_amount=total_ticket,
         tax_amount=_al_rango_de_la_columna(extracted.tax_amount, cero_si_no_aplica=True),
         # Se guarda, aunque antes no se guardara. Es el campo con el que el
         # gate valido que `subtotal + IVA == total`, asi que sin el no se puede
@@ -217,7 +292,7 @@ async def persistir_extraccion(
         # las 20:00 del dia 27 ya esta en el dia 28 en UTC, y el ticket
         # quedaria fechado manana. Eso es el mismo error que se esta
         # corrigiendo aqui, con un dia de diferencia.
-        expense_date=extracted.expense_date or date.today(),
+        expense_date=fecha_ticket,
         fecha_provisional=extracted.expense_date is None,
         validation_errors=decision.validation.as_text(),
         # Muestreo de exactitud: se marca al insertar, por hash de contenido, y
@@ -236,6 +311,21 @@ async def persistir_extraccion(
             else None
         ),
     )
+    # La huella fiscal se calcula en servidor, sobre los datos YA resueltos:
+    # un cliente no puede mandar el hash que le conviene, y dos lecturas del
+    # mismo papel con distinto ORM deben caer en la misma huella.
+    ticket.hash_duplicado = calcular_hash_del_ticket(ticket)
+    if duplicados_fiscales:
+        previos = ", ".join(str(t.id) for t in duplicados_fiscales[:5])
+        ticket.advertencia_duplicado_fiscal = (
+            f"Posible duplicado fiscal: {len(duplicados_fiscales)} comprobante(s) "
+            f"previo(s) con la misma fecha, total y huella ({previos})"
+        )
+        logger.warning(
+            "Ticket con aviso de duplicado fiscal antes de persistir: %s previos (%s)",
+            len(duplicados_fiscales),
+            previos,
+        )
     db.add(ticket)
     await db.flush()
 

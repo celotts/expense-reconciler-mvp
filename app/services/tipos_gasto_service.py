@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.categorias import CATEGORIAS
 from app.core.enums import EstadoAutorizacion
+from app.core.orden import expresion_de_orden
 from app.models.ticket import TicketModel
 from app.models.tipo_gasto import TipoGastoModel
 
@@ -98,7 +99,11 @@ async def asegurar_catalogo(db: AsyncSession, company_id: UUID) -> int:
     existentes = await db.execute(
         select(TipoGastoModel.clave).where(TipoGastoModel.company_id == company_id)
     )
-    ya_estan = {fila[0] for fila in existentes.scalars()}
+    # `scalars()` ya devuelve la CLAVE, no una fila: hacer `fila[0]`
+    # recortaba cada clave a su primera letra y la segunda siembra volvia
+    # a insertar las 17 cuentas, que reventaba por el indice unico. Una
+    # siembra que solo funciona la primera vez no es idempotente.
+    ya_estan = set(existentes.scalars().all())
     faltantes = [c for c in CATEGORIAS if c.clave not in ya_estan]
     for categoria in faltantes:
         db.add(
@@ -116,8 +121,56 @@ async def asegurar_catalogo(db: AsyncSession, company_id: UUID) -> int:
     return len(faltantes)
 
 
+def _consulta_del_catalogo(
+    company_id: UUID, *, incluir_inactivos: bool = False, buscar: str | None = None
+):
+    """La clausula WHERE del catalogo, en un solo sitio.
+
+    El total y la pagina tienen que venir de AQUI. Si el router escribiera los
+    filtros por un lado y el contador por otro, anadir "solo activas" en uno
+    dejaria al otro contando bajas, y la tabla diria "12 cuentas" con 10 visibles
+    que no terminan de cuadrar.
+
+    `buscar` existe para el desplegable de Tickets: con cien cuentas, traerlas
+    todas al navegador para elegir una es el mismo error que paginar la tabla y
+    traer el catalogo entero por otro lado. El filtro va en la BD y cuenta con
+    las mismas palabras que se buscaron.
+    """
+    consulta = select(TipoGastoModel).where(TipoGastoModel.company_id == company_id)
+    if not incluir_inactivos:
+        consulta = consulta.where(TipoGastoModel.activo.is_(True))
+    if buscar:
+        patron = f"%{buscar.strip()}%"
+        consulta = consulta.where(
+            TipoGastoModel.nombre.ilike(patron) | TipoGastoModel.clave.ilike(patron)
+        )
+    return consulta
+
+
+async def contar(
+    db: AsyncSession,
+    company_id: UUID,
+    *,
+    incluir_inactivos: bool = False,
+    buscar: str | None = None,
+) -> int:
+    """Cuantas cuentas hay, con los MISMOS filtros que `listar`."""
+    consulta = _consulta_del_catalogo(
+        company_id, incluir_inactivos=incluir_inactivos, buscar=buscar
+    )
+    return int(await db.scalar(select(func.count()).select_from(consulta.subquery())) or 0)
+
+
 async def listar(
-    db: AsyncSession, company_id: UUID, *, incluir_inactivos: bool = False
+    db: AsyncSession,
+    company_id: UUID,
+    *,
+    incluir_inactivos: bool = False,
+    buscar: str | None = None,
+    skip: int = 0,
+    limit: int | None = None,
+    ordenar_por: str | None = None,
+    direccion: str = "asc",
 ) -> list[TipoGastoModel]:
     """Las cuentas de la empresa, en el orden en que se leen mejor.
 
@@ -125,11 +178,34 @@ async def listar(
     una cuenta esta buscando "Combustible", no "COMBUSTIBLE". Las dadas de baja
     al final y solo si se piden, porque un gasto viejo puede apuntar a una cuenta
     que ya no esta en el catalogo y esa fila tiene que poder seguir mostrandose.
+
+    `skip`/`limit` son opcionales para no cambiar el contrato de quien ya pide el
+    catalogo entero (los desplegables lo necesitan). La pantalla del mantenedor
+    los manda siempre.
     """
-    consulta = select(TipoGastoModel).where(TipoGastoModel.company_id == company_id)
-    if not incluir_inactivos:
-        consulta = consulta.where(TipoGastoModel.activo.is_(True))
-    consulta = consulta.order_by(TipoGastoModel.activo.desc(), TipoGastoModel.nombre)
+    consulta = _consulta_del_catalogo(
+        company_id, incluir_inactivos=incluir_inactivos, buscar=buscar
+    )
+    # La columna pedida se aplica ANTES del OFFSET: ordenar la pagina en el
+    # navegador daria una tabla distinta en cada pagina. Sin peticion explicita
+    # se conserva el orden canonico (activas primero, luego por nombre).
+    expresion = expresion_de_orden(
+        {
+            "clave": TipoGastoModel.clave,
+            "nombre": TipoGastoModel.nombre,
+            "activo": TipoGastoModel.activo,
+        },
+        ordenar_por,
+        direccion,
+    )
+    consulta = consulta.order_by(
+        expresion if expresion is not None else TipoGastoModel.activo.desc(),
+        TipoGastoModel.nombre,
+    )
+    if skip:
+        consulta = consulta.offset(skip)
+    if limit is not None:
+        consulta = consulta.limit(limit)
     return list((await db.execute(consulta)).scalars().all())
 
 
@@ -285,6 +361,59 @@ async def asignar_a_ticket(
             .values(tipo_gasto_id=tipo.id, category=tipo.clave)
         )
     await db.commit()
+
+
+async def asignar_lote_a_tickets(
+    db: AsyncSession,
+    company_id: UUID,
+    ticket_ids: list[UUID],
+    tipo_gasto_id: UUID | None,
+) -> dict[str, int]:
+    """Clasifica varios tickets con UNA sola decision y UNA sola transaccion.
+
+    El servicio individual tambien existe, pero llamarlo 200 veces son 200
+    `commit` y 200 viajes; la barra de seleccion puede traer 200. Aqui la cuenta
+    se valida una vez y el `UPDATE` es uno solo, con el mismo par
+    `(tipo_gasto_id, category)` que escribe `asignar_a_ticket`. No hay un segundo
+    escritor del texto.
+
+    Los ids que no pertenecen a la empresa no se cuentan como clasificados:
+    devolver `pedidos` sin relativizar daria un 200 que afirma haber escrito
+    cosas que nunca estuvieron a la vista.
+    """
+    ids = list(dict.fromkeys(ticket_ids))
+    if not ids:
+        raise ErrorDeTipoGasto("No se pidieron tickets para clasificar.")
+
+    tipo = None
+    if tipo_gasto_id is not None:
+        tipo = await obtener(db, company_id, tipo_gasto_id)
+        if tipo is None:
+            raise ErrorDeTipoGasto("Esa cuenta de gasto no existe.")
+        if not tipo.activo:
+            raise ErrorDeTipoGasto(
+                f"La cuenta {tipo.clave} esta dada de baja. Reactivala para usarla."
+            )
+
+    encontrados = (
+        await db.execute(
+            select(TicketModel.id).where(
+                TicketModel.company_id == company_id,
+                TicketModel.id.in_(ids),
+            )
+        )
+    ).scalars().all()
+    if encontrados:
+        await db.execute(
+            update(TicketModel)
+            .where(
+                TicketModel.company_id == company_id,
+                TicketModel.id.in_(encontrados),
+            )
+            .values(tipo_gasto_id=tipo_gasto_id, category=tipo.clave if tipo else None)
+        )
+        await db.commit()
+    return {"actualizados": len(encontrados), "pedidos": len(ids)}
 
 
 async def asignar_a_producto(

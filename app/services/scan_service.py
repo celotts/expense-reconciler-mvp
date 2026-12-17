@@ -62,6 +62,7 @@ import asyncio
 import hashlib
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -99,6 +100,14 @@ from app.services.auditoria import (
 )
 from app.services.capture import ExtractionUnavailable, capture_ticket
 from app.services.confidence_gate import gate_ticket
+from app.services.deducibilidad_mx import evaluar_deducibilidad
+from app.services.sat_validator import errores_de_validacion, evaluar_riesgo_sat
+from app.services.parser_service import TicketExtractionResult
+from app.services.periodo_contable_service import (
+    OverridePeriodoCerrado,
+    PeriodoCerradoError,
+    aplicar_override_en_ticket,
+)
 from app.services.ticket_persistence import persistir_extraccion
 
 logger = logging.getLogger(__name__)
@@ -420,7 +429,7 @@ class ResumenArchivo:
     # de `schemas/`, la frontera esa la respeta el resto del servicio. El router
     # lo valida en `_de_resumen`.
     #
-    # Lo arma `_resolver_datos_de_tickets`, DESPUES del bucle y en una sola
+    # Lo arma `resolver_datos_de_tickets`, DESPUES del bucle y en una sola
     # consulta, y no dentro de `procesar_archivo`. La razon es que
     # `procesar_archivo` tiene trece salidas y el dato depende de una fila que
     # a veces todavia no existe: el DUPLICADO no crea ticket y apunta al de otro
@@ -540,6 +549,13 @@ async def _registrar(
     una tabla de historico detendria el procesamiento de archivos que si se
     pudieron leer, y el operador veria cero tickets en vez de algunos.
     """
+    # La ruta se lee ANTES del flush. Despues de un flush fallido la sesion
+    # queda pendiente de rollback y `fila.relative_path` puede estar expirado:
+    # acceder a el desde el `except` lanza PendingRollbackError, y entonces
+    # `logger.warning` —la linea que promete que la auditoria no tumba el
+    # escaneo— es justo la que tumba la peticion. Medido al registrar un evento
+    # con una accion que la constraint no aceptaba.
+    ruta = fila.relative_path
     db.add(
         ScanEventModel(
             scan_file_id=fila.id,
@@ -552,7 +568,7 @@ async def _registrar(
     try:
         await db.flush()
     except Exception as exc:  # pragma: no cover - depende del motor
-        logger.warning("no se pudo registrar el evento %s de %s: %s", accion, fila.relative_path, exc)
+        logger.warning("no se pudo registrar el evento %s de %s: %s", accion, ruta, exc)
         await db.rollback()
 
 
@@ -598,6 +614,11 @@ async def _actualizar_ticket(
     archivo que cambio puede tener ahora el RFC que antes faltaba, y la
     confianza correcta es la de los datos nuevos.
     """
+    riesgo_sat = await evaluar_riesgo_sat(
+        rfc_emisor=extracted.provider_tax_id,
+        uuid_fiscal=extracted.uuid_fiscal,
+        total=str(extracted.total_amount),
+    )
     decision = gate_ticket(
         provider_name=extracted.provider_name,
         total_amount=extracted.total_amount,
@@ -608,6 +629,7 @@ async def _actualizar_ticket(
         ieps_amount=extracted.ieps_amount,
         confidence=extracted.confidence,
         source=extracted.confidence_source,
+        sat_errors=errores_de_validacion(riesgo_sat),
     )
 
     ticket.provider_name = extracted.provider_name
@@ -677,6 +699,21 @@ async def _actualizar_ticket(
     ticket.expense_date = extracted.expense_date or date.today()
     ticket.fecha_provisional = extracted.expense_date is None
 
+    # Los datos fiscales se reescriben con la misma logica que el alta. Si se
+    # dejaran los de la lectura anterior, un XML reprocesado podria seguir
+    # contando como pendiente de factura aunque ya traiga su folio fiscal, y el
+    # reporte pediria una factura que ya esta en la carpeta.
+    ticket.uuid_fiscal = extracted.uuid_fiscal
+    ticket.uso_cfdi = extracted.uso_cfdi
+    ticket.metodo_pago_sat = extracted.metodo_pago_sat
+    ticket.forma_pago_sat = extracted.forma_pago_sat
+    ticket.estado_deducibilidad = evaluar_deducibilidad(
+        total=extracted.total_amount,
+        forma_pago=extracted.forma_pago_sat,
+        tiene_cfdi=extracted.uuid_fiscal is not None,
+        conceptos=extracted.items or (),
+    ).estado.value
+
     await db.commit()
     await db.refresh(ticket)
     return ticket
@@ -690,6 +727,11 @@ async def procesar_archivo(
     actor: str,
     *,
     forzar: bool = False,
+    source_type: SourceType = SourceType.DIRECTORY,
+    validar_antes_de_guardar: (
+        Callable[[TicketExtractionResult], Awaitable[OverridePeriodoCerrado | None]]
+        | None
+    ) = None,
 ) -> ResumenArchivo:
     """Lee UN archivo y deja su registro al dia. Nunca lanza por el archivo.
 
@@ -698,6 +740,13 @@ async def procesar_archivo(
     quedarían sin procesar porque en la carpeta habia uno malo, y el operador
     no tendria forma de saber cual era: el error estaria en la cara de la
     peticion, no en la fila del archivo.
+
+    `source_type` y `validar_antes_de_guardar` existen para que la carga por
+    lote use ESTE mismo pipeline y no un segundo. El escaner de carpeta no mira
+    el periodo (un escaner con corte mensual pierde los comprobantes tardios),
+    pero la subida explicita si: el llamador pasa la politica como callable y
+    aqui se corre ANTES de escribir el ticket. Sin el `antes`, un periodo
+    cerrado se descubriria despues de haber contabilizado el gasto.
     """
     resumen = ResumenArchivo(relative_path=vista.relative_path)
     ahora = utcnow()
@@ -904,6 +953,34 @@ async def procesar_archivo(
     resumen.modelo_ia = extracted.model_name
     resumen.proveedor_ia = extracted.model_provider
 
+    # La validacion de periodo va AQUI y no en el router: es el unico punto en
+    # que ya se leyo la fecha del papel y todavia no se escribio nada. Si se
+    # hiciera despues de `persistir_extraccion`, el rechazo llegaria al cliente
+    # pero el gasto ya estaria en el mes cerrado y el cierre no podria deshacerlo
+    # sin borrar un ticket con documento adjunto.
+    traza_periodo: OverridePeriodoCerrado | None = None
+    if validar_antes_de_guardar is not None and company_id is not None:
+        try:
+            traza_periodo = await validar_antes_de_guardar(extracted)
+        except PeriodoCerradoError as exc:
+            fila.status = ScanStatus.ERROR.value
+            fila.last_error = str(exc)
+            await db.commit()
+            resumen.status = ScanStatus.ERROR
+            resumen.accion = "PERIODO_CERRADO"
+            resumen.detalle = str(exc)
+            # La accion del `scan_events` es `OMITIDO`, no `PERIODO_CERRADO`.
+            # `ck_scan_events_action` es una constraint cerrada en la base, y
+            # anadir un valor al enum del DDL sin migrar deja el INSERT
+            # rechazado en produccion (ver el precedente de `BORRADO` en
+            # `archivado_service.py`). El motivo NO se pierde: va en `detail`,
+            # y `resumen.accion` sigue diciendo `PERIODO_CERRADO` al cliente.
+            detalle_evento = f"PERIODO_CERRADO: {exc}"
+            await _registrar(
+                db, fila, "OMITIDO", detalle_evento, actor, resumen.confianza
+            )
+            return resumen
+
     # Sin empresa no hay donde dejar el ticket. Se registra como leido para que
     # el operador vea que el archivo SI se entendio, y no como error: el
     # archivo no esta roto, lo que falta es la decision de a que empresa
@@ -938,13 +1015,14 @@ async def procesar_archivo(
             # Se excluye la propia ruta a proposito: un archivo que se
             # reprocesa tiene su propia fila con el mismo hash, y contarse a si
             # mismo como duplicado haria que un reproceso nunca actualizara nada.
-            ticket_hermano = await _ticket_de_otro_archivo(
+            hermano = await _ticket_de_otro_archivo(
                 db, fila.content_hash, vista.relative_path
             )
-            if ticket_hermano is not None:
+            if hermano is not None:
+                ticket_hermano, archivo_original = hermano
                 detalle = (
-                    "mismos bytes que otro archivo ya procesado; se conserva el "
-                    "ticket original y este archivo no se vuelve a leer"
+                    f"mismos bytes que {archivo_original}; se conserva su ticket "
+                    "y esta copia no se vuelve a leer"
                 )
                 fila.status = ScanStatus.DUPLICADO.value
                 fila.ticket_id = ticket_hermano
@@ -962,9 +1040,10 @@ async def procesar_archivo(
 
             ticket = await persistir_extraccion(
                 db, company_id, extracted, contenido,
-                source_type=SourceType.DIRECTORY,
+                source_type=source_type,
                 source_file=vista.relative_path,
             )
+            aplicar_override_en_ticket(ticket, traza_periodo)
             fila.status = ScanStatus.PROCESADO.value
             fila.ticket_id = ticket.id
             fila.company_id = company_id
@@ -989,9 +1068,10 @@ async def procesar_archivo(
         if fila.ticket_id is None:
             ticket = await persistir_extraccion(
                 db, company_id, extracted, contenido,
-                source_type=SourceType.DIRECTORY,
+                source_type=source_type,
                 source_file=vista.relative_path,
             )
+            aplicar_override_en_ticket(ticket, traza_periodo)
             fila.ticket_id = ticket.id
             await db.commit()
             resumen.status = ScanStatus.PROCESADO
@@ -1008,9 +1088,10 @@ async def procesar_archivo(
             # El ticket se borro. Se crea uno nuevo con el contenido actual.
             nuevo_ticket = await persistir_extraccion(
                 db, company_id, extracted, contenido,
-                source_type=SourceType.DIRECTORY,
+                source_type=source_type,
                 source_file=vista.relative_path,
             )
+            aplicar_override_en_ticket(nuevo_ticket, traza_periodo)
             fila.ticket_id = nuevo_ticket.id
             await db.commit()
             resumen.status = ScanStatus.PROCESADO
@@ -1044,6 +1125,7 @@ async def procesar_archivo(
             return resumen
 
         await _actualizar_ticket(db, ticket, extracted, contenido)
+        aplicar_override_en_ticket(ticket, traza_periodo)
         fila.ticket_id = ticket.id
         await db.commit()
         resumen.status = ScanStatus.PROCESADO
@@ -1063,17 +1145,21 @@ async def procesar_archivo(
 
 async def _ticket_de_otro_archivo(
     db: AsyncSession, content_hash: str, relative_path: str
-) -> UUID | None:
-    """El ticket de otro archivo con los MISMOS bytes, o `None`.
+) -> tuple[UUID, str] | None:
+    """El ticket Y la ruta de otro archivo con los MISMOS bytes, o `None`.
 
     Se busca en `scan_files` y no en `tickets` porque la pregunta es "de que
     otro ARCHIVO salio este ticket", y esa informacion solo existe aqui: el
     ticket no guarda de que ruta vino mas que `source_file`, que es texto libre
     y no se indexa.
+
+    Devolver tambien la ruta no es adorno: con solo el `ticket_id` el panel puede
+    decir "esto es una copia", pero no "de cual archivo". El id responde que gasto
+    se conservo; la ruta responde que papel de la bandeja es el duplicado.
     """
-    ticket_id = (
+    fila = (
         await db.execute(
-            select(ScanFileModel.ticket_id)
+            select(ScanFileModel.ticket_id, ScanFileModel.relative_path)
             .where(
                 ScanFileModel.content_hash == content_hash,
                 ScanFileModel.relative_path != relative_path,
@@ -1082,8 +1168,10 @@ async def _ticket_de_otro_archivo(
             )
             .limit(1)
         )
-    ).scalar_one_or_none()
-    return ticket_id
+    ).first()
+    if fila is None or fila.ticket_id is None:
+        return None
+    return fila.ticket_id, fila.relative_path
 
 
 async def escanear(
@@ -1228,7 +1316,7 @@ async def escanear(
             # La salida de ese problema NO es esperar: es leer el importe del
             # TICKET, que ya existe en la fila que `procesar_archivo` acaba de
             # escribir. `datos` existe para no hacer una consulta por archivo
-            # (`_resolver_datos_de_tickets`), y para el feed —que corre una vez
+            # (`resolver_datos_de_tickets`), y para el feed —que corre una vez
             # por archivo y solo mientras hay alguien mirando— eso no aplica: el
             # ticket ya esta en la sesion.
             #
@@ -1336,9 +1424,20 @@ async def escanear(
             # Sin coste: el archivo que se queda ya esta en `scan_files` con su
             # `content_hash`, asi que la proxima corrida lo reporta `SIN_CAMBIOS`
             # sin volver a pagar OCR.
-            if archivar and detalle.accion not in (
-                "ERROR", "DUPLICADO", "NO_SOPORTADO", "VISTO"
-            ) and detalle.ticket_id is not None:
+            # El duplicado se reporta al cliente como "OMITIDO" (es el contrato
+            # de la respuesta), asi que el guardia por cadena "DUPLICADO" nunca
+            # lo ve: con el archivado encendido la copia entraba en el retiro y
+            # `detalle` se sobrescribia con el motivo de bandeja, perdiendo la
+            # ruta del archivo original que es justo lo que el panel pinta.
+            # El hecho esta en `status`, que es lo que se guardo en scan_files.
+            if (
+                archivar
+                and detalle.status is not ScanStatus.DUPLICADO
+                and detalle.accion not in (
+                    "ERROR", "DUPLICADO", "NO_SOPORTADO", "VISTO"
+                )
+                and detalle.ticket_id is not None
+            ):
                 # Por `scan_file_id`, NO por `ticket_id`: un ticket puede tener
                 # varios `scan_files` —el original y sus duplicados por
                 # contenido— y buscar por `ticket_id` devuelve varios y revienta
@@ -1444,7 +1543,7 @@ async def escanear(
                     resumen.lecturas_por_motor.get(clave, 0) + 1
                 )
 
-    await _resolver_datos_de_tickets(db, resumen.detalles)
+    await resolver_datos_de_tickets(db, resumen.detalles)
 
     # La autorizacion va AL FINAL y FUERA del bucle, y las dos cosas importan.
     #
@@ -1930,7 +2029,7 @@ async def _registrar_en_el_feed(
     TICKET y no de `detalle.datos`.
 
     **POR QUE NO DE `detalle.datos`.** `datos` se resuelve DESPUES del bucle, en
-    `_resolver_datos_de_tickets`, y su docstring explica por que: hay trece
+    `resolver_datos_de_tickets`, y su docstring explica por que: hay trece
     salidas y el dato depende de una fila que a veces todavia no existe. Leyendo
     de ahi, el feed salia con `monto: null` en los 7 archivos reales. Medido.
 
@@ -1998,7 +2097,13 @@ async def _registrar_en_el_feed(
             if ticket is not None
             else False
         ),
-        es_duplicado=detalle.accion == "OMITIDO",
+        # `accion` NO distingue: el duplicado se reporta como "OMITIDO" (es el
+        # contrato de la respuesta) y un OMITIDO por falta de empresa tambien.
+        # El hecho esta en el `status` del scan_files, que es lo que se guardo.
+        es_duplicado=detalle.status is ScanStatus.DUPLICADO,
+        # El motivo en texto. En el duplicado trae la ruta del original, que es
+        # lo que convierte la fila en una respuesta y no en una etiqueta.
+        detalle=detalle.detalle,
         # El encabezado, de la MISMA fila que dio el monto. No de
         # `detalle.datos`: ese se resuelve despues del bucle y aqui saldría en
         # null, que es el problema que ya.trae este feed resuelto para el importe.
@@ -2064,7 +2169,7 @@ def _motivo_de_bandeja(extraction_status: str) -> str:
     return f"queda en la bandeja: el veredicto es {extraction_status}, no uno resuelto."
 
 
-async def _resolver_datos_de_tickets(
+async def resolver_datos_de_tickets(
     db: AsyncSession, detalles: list[ResumenArchivo]
 ) -> None:
     """Rellena `detalle.datos` con los datos del ticket de cada archivo.
@@ -2072,7 +2177,10 @@ async def _resolver_datos_de_tickets(
     Recibe la LISTA y no el `ResumenEscaneo` porque lo usan dos caminos con
     alcances distintos: la corrida entera y el reproceso de un archivo suelto.
     Los dos devuelven la misma `ScanItemResponse`, y por eso los dos tienen que
-    traer los mismos datos.
+    traer los mismos datos. Es publica por lo mismo: la carga por lote de
+    `app/routers/expenses.py` tambien arma `ScanItemResponse` y no puede tener
+    su propia copia de esta consulta —dos copias son dos verdades sobre el
+    mismo ticket—.
 
     Va despues del bucle y no dentro por lo que dice el comentario de
     `ResumenArchivo.datos`: hay una sola consulta para toda la corrida en vez de
@@ -2113,6 +2221,7 @@ async def _resolver_datos_de_tickets(
             "total_amount": ticket.total_amount,
             "subtotal": ticket.subtotal,
             "tax_amount": ticket.tax_amount,
+            "ieps_amount": ticket.ieps_amount,
             "expense_date": ticket.expense_date,
             "category": ticket.category,
             "items": ticket.items,
@@ -2122,6 +2231,21 @@ async def _resolver_datos_de_tickets(
             "validation_errors": ticket.validation_errors,
             "reviewed_by": ticket.reviewed_by,
             "reviewed_at": ticket.reviewed_at,
+            # Los campos fiscales viajan con el veredicto. Sin el aviso, el
+            # feed del escaneo diria "procesado" de un papel que el servidor ya
+            # senalo como posible reenvio del mismo comprobante.
+            "pais": ticket.pais,
+            "identificacion_fiscal": ticket.identificacion_fiscal,
+            "folio": ticket.folio,
+            "metodo_pago": ticket.metodo_pago,
+            "link_facturacion": ticket.link_facturacion,
+            "hash_duplicado": ticket.hash_duplicado,
+            "advertencia_duplicado_fiscal": ticket.advertencia_duplicado_fiscal,
+            "estado_conciliacion": ticket.estado_conciliacion,
+            "periodo_cerrado_override": ticket.periodo_cerrado_override,
+            "periodo_cerrado_motivo": ticket.periodo_cerrado_motivo,
+            "periodo_cerrado_autorizado_por": ticket.periodo_cerrado_autorizado_por,
+            "periodo_cerrado_autorizado_at": ticket.periodo_cerrado_autorizado_at,
         }
 
 
@@ -2361,7 +2485,7 @@ async def reprocesar_uno(
     # responderia sin `datos` mientras la corrida completa si los trae, y la
     # diferencia pareceria un bug del gate cuando es que este camino nunca los
     # resolvio.
-    await _resolver_datos_de_tickets(db, [resumen])
+    await resolver_datos_de_tickets(db, [resumen])
     # Y NO se le pega un `resumen.resumen`: los contadores de la corrida son de
     # `ResumenEscaneo`, y `ResumenArchivo` no tiene ese campo. La linea que
     # estaba aqui lo fabricaba en memoria y lo tiraba —`_de_resumen` no lo lee

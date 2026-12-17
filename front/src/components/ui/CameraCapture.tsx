@@ -633,7 +633,12 @@ export function CameraCapture({ onCapture, onCancel, autoCapture = true }: Camer
           <div className="relative aspect-video bg-gray-900 rounded-lg overflow-hidden">
             <img src={previewImage} alt="Previsualización" className="w-full h-full object-contain" />
             <div className="absolute bottom-4 left-4 right-4 flex justify-between">
-              <Button variant="secondary" onClick={() => setPreviewImage(null)} className="text-white bg-gray-600 hover:bg-gray-700">
+              {/* La variante ya trae su color. Antes llevaba
+                  `className="text-white bg-gray-600"`, que pelea con `bg-gray-200`
+                  de `secondary`: las dos son utilidades `bg-*` con la misma
+                  especificidad, y gana la que salga despues en el CSS generado,
+                  no la del atributo. Es la trampa que `Card` documenta. */}
+              <Button variant="secondary" onClick={() => setPreviewImage(null)}>
                 🔄 Rehacer
               </Button>
               <Button onClick={() => {
@@ -646,7 +651,7 @@ export function CameraCapture({ onCapture, onCancel, autoCapture = true }: Camer
                     setCaptured(previewImage!);
                     setPreviewImage(null);
                   });
-              }} className="text-white bg-green-600 hover:bg-green-700 px-6 py-2">
+              }} variant="success">
                 ✅ Aceptar y procesar
               </Button>
             </div>
@@ -658,7 +663,7 @@ export function CameraCapture({ onCapture, onCancel, autoCapture = true }: Camer
           <div className="relative aspect-video bg-gray-900 rounded-lg overflow-hidden">
             <img src={captured} alt="Captura" className="w-full h-full object-contain" />
             <div className="absolute bottom-4 left-4 right-4 flex justify-between">
-              <Button variant="secondary" onClick={retake} className="text-white bg-gray-600 hover:bg-gray-700">
+              <Button variant="secondary" onClick={retake}>
                 🔄 Rehacer
               </Button>
               <Button onClick={() => {

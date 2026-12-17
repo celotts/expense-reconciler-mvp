@@ -8,7 +8,9 @@ from typing import NamedTuple
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import MatchStatus
+from fastapi import HTTPException
+
+from app.core.enums import MatchStatus, TipoMovimientoBancario
 from app.models.bank_transaction import BankTransactionModel
 from app.models.reconciliation import ReconciliationModel
 from app.models.ticket import TicketModel
@@ -27,6 +29,33 @@ _NO_ALFANUMERICO = re.compile(r"[^A-Z0-9]+")
 # cuenta. Costo: una marca corta como "CFE" no aporta senal. Beneficio: no
 # convierte cualquier descripcion en un "si coincide" porque tenga un filler.
 _TOKEN_MINIMO = 3
+
+
+_MOVIMIENTOS_NO_OPERATIVOS = {
+    TipoMovimientoBancario.TRANSFERENCIA_INTERNA.value,
+    TipoMovimientoBancario.FONDEO_CAJA_CHICA.value,
+    TipoMovimientoBancario.RETIRO_CAJA_CHICA.value,
+    TipoMovimientoBancario.COMISION_BANCARIA.value,
+    TipoMovimientoBancario.PAGO_TARJETA.value,
+}
+
+
+def _movimiento_elegible_para_conciliacion(tx: BankTransactionModel) -> bool:
+    """Filtro defensivo para evitar doble conteo en conciliacion automatica."""
+    if bool(getattr(tx, "exclude_from_reconciliation", False)):
+        return False
+    kind = getattr(tx, "movement_kind", None) or TipoMovimientoBancario.PENDIENTE_CLASIFICAR.value
+    if kind in _MOVIMIENTOS_NO_OPERATIVOS:
+        return False
+    if kind in {
+        TipoMovimientoBancario.ABONO_OPERATIVO.value,
+        TipoMovimientoBancario.INTERES_BANCARIO.value,
+        TipoMovimientoBancario.AJUSTE_BANCARIO.value,
+        TipoMovimientoBancario.IMPUESTO_BANCARIO.value,
+    }:
+        return False
+    # Compatibilidad y regla conservadora: conciliar cargos (negativos).
+    return Decimal(str(tx.amount)) < Decimal("0.00")
 
 
 def _normaliza(texto: str) -> str:
@@ -285,7 +314,8 @@ async def _get_unreconciled_bank_transactions(
         query = query.where(BankTransactionModel.transaction_date <= request.date_to)
 
     result = await db.execute(query)
-    return list(result.scalars().all())
+    movimientos = list(result.scalars().all())
+    return [tx for tx in movimientos if _movimiento_elegible_para_conciliacion(tx)]
 
 
 def _criterio_de(

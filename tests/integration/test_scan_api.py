@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from app.core.enums import ScanStatus
 from app.core.security import crear_token, hashear_contrasena
@@ -163,7 +163,7 @@ class TestEscanearPorHttp:
         assert tickets[0].total_amount == 1100.0
 
     async def test_el_resumen_dice_de_que_carpeta_leyo(
-        self, async_client, carpeta, sin_modelo, con_token
+        self, async_client, test_company, carpeta, sin_modelo, con_token
     ):
         """La ruta sale en la respuesta a proposito.
 
@@ -183,7 +183,7 @@ class TestEscanearPorHttp:
         assert respuesta.json()["carpeta"].endswith("tickets")
 
     async def test_una_empresa_que_no_existe_es_404(
-        self, async_client, carpeta, sin_modelo, con_token
+        self, async_client, test_company, carpeta, sin_modelo, con_token
     ):
         """Atribuir a una empresa inventada es un error del cliente, no un 500.
 
@@ -204,7 +204,7 @@ class TestEscanearPorHttp:
         assert "empresa" in respuesta.json()["detail"]
 
     async def test_una_carpeta_vacia_no_es_un_error(
-        self, async_client, carpeta, sin_modelo, con_token
+        self, async_client, test_company, carpeta, sin_modelo, con_token
     ):
         """Cero archivos es un escaneo que no encontro nada, no una falla.
 
@@ -482,7 +482,7 @@ class TestReproceso:
         assert "ya no esta" in respuesta.json()["detail"]
 
     async def test_reprocesar_un_id_inexistente_es_404(
-        self, async_client, con_token
+        self, async_client, test_company, con_token
     ):
         _, token = con_token
 
@@ -720,7 +720,6 @@ class TestAutorizarLaCompraEnLaMismaCorrida:
         """
         from app.models.inventario import CompraModel, MovimientoInventarioModel
         from app.models.inventario import ProductoModel
-        from app.services import inventario_service as inv
 
         _escribir(carpeta, "ocho.pdf")
         _, token = con_token
@@ -873,3 +872,29 @@ class TestConfiguracion:
         assert cuerpo["carpeta"].endswith("tickets")
         assert cuerpo["carpeta_existe"] is True
         assert cuerpo["recursivo"] is True
+
+    async def test_config_dice_rutas_y_extensiones_permitidas(
+        self, async_client, con_token
+    ):
+        """El front no adivina donde puede leer ni que archivos entran.
+
+        Las listas salen de las mismas funciones que defienden
+        `/expenses/digitalizar-directorio`: si se copiaran en el cliente, una
+        ruta nueva del `.env` seguiria apareciendo como sugerencia y el 400
+        pareceria un error del servidor. `rutas_permitidas` trae la raiz por
+        omision aunque `TICKETS_SCAN_RUTAS_PERMITIDAS` este vacia.
+        """
+        _, token = con_token
+
+        respuesta = await async_client.get(
+            f"{P}/scan/config", headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert respuesta.status_code == 200
+        cuerpo = respuesta.json()
+        assert cuerpo["rutas_permitidas"][0] == cuerpo["carpeta"]
+        assert all(r.startswith("/") for r in cuerpo["rutas_permitidas"])
+        assert ".pdf" in cuerpo["extensiones_permitidas"]
+        assert ".jpg" in cuerpo["extensiones_permitidas"]
+        assert ".xml" in cuerpo["extensiones_permitidas"]
+        assert ".docx" not in cuerpo["extensiones_permitidas"]

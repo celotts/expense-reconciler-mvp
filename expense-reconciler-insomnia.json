@@ -131,6 +131,54 @@
       "parentId": "fld_01",
       "modified": 1759353600000,
       "created": 1759353600000,
+      "name": "2a. Mis empresas (membresias y rol por empresa)",
+      "description": "Membresias activas y anuladas, con el rol y los permisos reales.\n\nUna empresa anulada se lista para que el operador vea POR QUE no puede\ndigitalizar en ella: si desapareciera, el aviso seria el generico \"no hay\nempresa\" y pareceria un problema de eleccion. Sus permisos se reducen a\n`leer`, que es lo unico que el servidor le permite. Eliminadas no se\nofrecen: salieron del trabajo, aunque la fila siga en la base.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/auth/empresas",
+      "metaSortKey": 2,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_03",
+      "parentId": "fld_01",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "2b. Cerrar sesion",
+      "description": "Cierra la sesion en el SERVIDOR y deja el rastro en auditoria.\n\nEl `jti` sale de la peticion autenticada, no del cuerpo: se escribe en\n`tokens_revocados` (append-only) y se borra la fila de actividad. El token\ndeja de servir en la SIGUIENTE peticion aunque el cliente no haya borrado\nnada, que es lo que distingue un logout de un aviso al navegador.\n\nLos tokens anteriores al `jti` no se pueden revocar: no hay valor que\nescribir. Siguen valiendo hasta su `exp`, y esto lo dice aqui en vez de\nprometer un cierre que no ocurre.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/auth/logout",
+      "metaSortKey": 3,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_04",
+      "parentId": "fld_01",
+      "modified": 1759353600000,
+      "created": 1759353600000,
       "name": "2. Quien soy (token valido)",
       "description": "Existe para que el cliente confirme su sesion al arrancar.\n\nLa alternativa habitual es fiarse del token guardado en el navegador. Un\ntoken puede seguir siendo criptograficamente valido con la cuenta dada de\nbaja, o haber caducado mientras la pestana estaba cerrada: este endpoint es\nlo que dice la verdad, y por eso se llama en cada carga de la aplicacion.",
       "method": "GET",
@@ -146,7 +194,7 @@
         }
       ],
       "url": "{{ base_url }}/auth/me",
-      "metaSortKey": 2,
+      "metaSortKey": 4,
       "collectionId": "col_api",
       "_type": "request"
     },
@@ -166,12 +214,12 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_03",
+      "_id": "req_05",
       "parentId": "fld_02",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "z3. Dashboard",
-      "description": "El tablero.\n\n`usuario` se declara y no se usa: la proteccion la pone el router entero en\n`api_router.py`, no este endpoint. Se deja para que quede a la vista que\naqui no hay puerta, y no porque sirva de algo.",
+      "description": "El tablero de UNA empresa.\n\nAntes este endpoint fiaba todo al `?company_id=` de la query. El front dejo\nde mandarlo para no pelear con `X-Company-ID`, y entonces el tablero pedia\n`company_id=None`: sumaba las dos empresas y al cambiar de empresa en la\nbarra la cifra no se movia. La cabecera manda, igual que en tickets: el\nparametro se conserva por compatibilidad con clientes viejos, pero nunca\npuede ampliar el alcance.\n\n`empresa` puede ser `None` solo para cuentas heredadas sin membresias\n(compatibilidad anterior a `0022`): en ese caso no hay filtro, como siempre.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -198,7 +246,7 @@
         }
       ],
       "url": "{{ base_url }}/dashboard/",
-      "metaSortKey": 3,
+      "metaSortKey": 5,
       "collectionId": "col_api",
       "_type": "request"
     },
@@ -218,7 +266,7 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_04",
+      "_id": "req_06",
       "parentId": "fld_03",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -237,12 +285,12 @@
         }
       ],
       "url": "{{ base_url }}/categorias",
-      "metaSortKey": 4,
+      "metaSortKey": 6,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_05",
+      "_id": "req_07",
       "parentId": "fld_03",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -261,7 +309,7 @@
         }
       ],
       "url": "{{ base_url }}/categorias/sin-clasificar",
-      "metaSortKey": 5,
+      "metaSortKey": 7,
       "collectionId": "col_api",
       "_type": "request"
     },
@@ -281,12 +329,12 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_06",
+      "_id": "req_08",
       "parentId": "fld_04",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "3. Listar Empresas  <- fija {{ company_id }} sola",
-      "description": "List all companies with pagination.",
+      "description": "Por omision SOLO activas.\n\n`incluir_inactivas` existe para poder reactivar una empresa desactivada:\nsin esa via, una baja reversible seria irreversible por la interfaz. La\nplantilla no lo pide, asi que ve solo las activas.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -304,6 +352,12 @@
           "value": "100",
           "disabled": false,
           "description": ""
+        },
+        {
+          "name": "incluir_inactivas",
+          "value": "False",
+          "disabled": true,
+          "description": ""
         }
       ],
       "headers": [
@@ -313,7 +367,7 @@
         }
       ],
       "url": "{{ base_url }}/companies/",
-      "metaSortKey": 6,
+      "metaSortKey": 8,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -325,12 +379,12 @@
       ]
     },
     {
-      "_id": "req_07",
+      "_id": "req_09",
       "parentId": "fld_04",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "c1. Crear empresa",
-      "description": "Create a new company.",
+      "description": "Create a new company, always in `activo`.",
       "method": "POST",
       "body": {
         "mimeType": "application/json",
@@ -348,12 +402,12 @@
         }
       ],
       "url": "{{ base_url }}/companies/",
-      "metaSortKey": 7,
+      "metaSortKey": 9,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_08",
+      "_id": "req_10",
       "parentId": "fld_04",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -372,17 +426,17 @@
         }
       ],
       "url": "{{ base_url }}/companies/{{ company_id }}",
-      "metaSortKey": 8,
+      "metaSortKey": 10,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_09",
+      "_id": "req_11",
       "parentId": "fld_04",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "c3. Corregir una empresa",
-      "description": "Update a company.",
+      "description": "Update a company. `estado` NO es editable aqui: tiene sus tres rutas.",
       "method": "PATCH",
       "body": {
         "mimeType": "application/json",
@@ -400,17 +454,89 @@
         }
       ],
       "url": "{{ base_url }}/companies/{{ company_id }}",
-      "metaSortKey": 9,
+      "metaSortKey": 11,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_10",
+      "_id": "req_12",
       "parentId": "fld_04",
       "modified": 1759353600000,
       "created": 1759353600000,
-      "name": "c4. Borrar una empresa (CASCADE: se lleva todo)",
-      "description": "Delete a company.",
+      "name": "c4. Desactivar empresa (baja reversible, conserva datos)",
+      "description": "Anular: `estado='inactivo'`, sin borrar ni una fila.\n\nLa nota es opcional por contrato con Clients antiguos, pero se guarda con\nquien la escribe y cuando, para que la pantalla pueda decir por que no se\nprocesa. Reactivar la limpia de la fila; la auditoria conserva el motivo.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/companies/{{ company_id }}/desactivar",
+      "metaSortKey": 12,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_13",
+      "parentId": "fld_04",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "c5. Reactivar empresa desactivada",
+      "description": "Recuperar una empresa desactivada. Una eliminada NO se reactiva.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/companies/{{ company_id }}/activar",
+      "metaSortKey": 13,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_14",
+      "parentId": "fld_04",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "c6. Eliminar empresa (soft delete, solo si esta vacia)",
+      "description": "Soft delete: `estado='eliminado'`. Solo para empresas sin datos.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/companies/{{ company_id }}/eliminar",
+      "metaSortKey": 14,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_15",
+      "parentId": "fld_04",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "c7. Alias de eliminar (soft delete; ya NO borra en cascada)",
+      "description": "DELETE es un alias del soft delete: ninguna ruta borra evidencia.\n\nAntes borraba la fila en cascada y las FK se llevaban tickets, banco,\ncaja e inventario. Los cerrojos viven en el servicio, no en la base.",
       "method": "DELETE",
       "body": {
         "mimeType": "application/json",
@@ -424,7 +550,7 @@
         }
       ],
       "url": "{{ base_url }}/companies/{{ company_id }}",
-      "metaSortKey": 10,
+      "metaSortKey": 15,
       "collectionId": "col_api",
       "_type": "request"
     },
@@ -444,7 +570,7 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_11",
+      "_id": "req_16",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -482,7 +608,7 @@
         }
       ],
       "url": "{{ base_url }}/tickets/extract-diagnostico",
-      "metaSortKey": 11,
+      "metaSortKey": 16,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -494,7 +620,7 @@
       ]
     },
     {
-      "_id": "req_12",
+      "_id": "req_17",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -532,7 +658,7 @@
         }
       ],
       "url": "{{ base_url }}/tickets/extract-and-create",
-      "metaSortKey": 12,
+      "metaSortKey": 17,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -544,12 +670,12 @@
       ]
     },
     {
-      "_id": "req_13",
+      "_id": "req_18",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "7. Listar Tickets  <- fija {{ ticket_id }}",
-      "description": "List tickets with optional company filter and review-state filter.\n\n`sin_categoria` y `con_categoria` son las dos caras de la misma pregunta, que\nes la que hace el tablero con la barra gris. Se ponen los tres filtros\nexcluyentes de forma explicita en vez de confiar en el orden en que llegan:\n`categoria` manda sobre los otros dos (es el mas especifico), y si vienen\n`sin_categoria` y `con_categoria` a la vez se anulan, porque no hay conjunto\nque cumpla las dos, y devolver vacio seria un fallo silencioso.",
+      "description": "List tickets with optional company filter and review-state filter.\n\n`sin_categoria` y `con_categoria` son las dos caras de la misma pregunta, que\nes la que hace el tablero con la barra gris. Se ponen los tres filtros\nexcluyentes de forma explicita en vez de confiar en el orden en que llegan:\n`categoria` manda sobre los otros dos (es el mas especifico), y si vienen\n`sin_categoria` y `con_categoria` a la vez se anulan, porque no hay conjunto\nque cumpla las dos, y devolver vacio seria un fallo silencioso.\n\nLa empresa activa manda sobre el filtro del cliente: si el token tiene\nmembresias, `empresa` no es None y ningun `company_id` suelto puede ampliar\nla lista. Si no las tiene (cuentas anteriores a `0022`), se respeta el filtro\nde siempre por compatibilidad.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -603,6 +729,18 @@
           "value": "100",
           "disabled": false,
           "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
         }
       ],
       "headers": [
@@ -612,7 +750,7 @@
         }
       ],
       "url": "{{ base_url }}/tickets/",
-      "metaSortKey": 13,
+      "metaSortKey": 18,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -624,12 +762,12 @@
       ]
     },
     {
-      "_id": "req_14",
+      "_id": "req_19",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "8. Cola de revision (lo que el sistema NO pudo leer)",
-      "description": "Cola agrupada de tickets pendientes de revision.\n\nSin esto, los documentos que no se pudieron leer son invisibles: el usuario\nno tiene forma de saber que existen. Un error silencioso es peor que un\nerror visible porque nadie lo va a corregir.\n\nContrato de los conteos, para que la pantalla no sea ambigua:\n  - `tickets`     viene filtrado por `status` si se paso\n  - `por_estado`  y `total_open` son SIEMPRE globales\n\nAsi el badge del encabezado no salta de 40 a 3 al filtrar, y el usuario ve\nde entrada quantos hay de cada tipo. El filtro es para trabajar, no para\nperder de vista el tamano de la cola.",
+      "description": "Cola agrupada de tickets pendientes de revision.\n\nSin esto, los documentos que no se pudieron leer son invisibles: el usuario\nno tiene forma de saber que existen. Un error silencioso es peor que un\nerror visible porque nadie lo va a corregir.\n\nContrato de los conteos, para que la pantalla no sea ambigua:\n  - `tickets`     viene filtrado por `status` si se paso\n  - `por_estado`  y `total_open` son SIEMPRE globales\n\nAsi el badge del encabezado no salta de 40 a 3 al filtrar, y el usuario ve\nde entrada quantos hay de cada tipo. El filtro es para trabajar, no para\nperder de vista el tamano de la cola.\n\nLos conteos son globales DENTRO de la empresa activa: antes un token podia\npedir `?company_id=B` y ver la cola ajena. Con membresia, la empresa del\ntoken gana sobre el parametro del cliente.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -662,12 +800,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/review-queue",
-      "metaSortKey": 14,
+      "metaSortKey": 19,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_15",
+      "_id": "req_20",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -686,12 +824,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}",
-      "metaSortKey": 15,
+      "metaSortKey": 20,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_16",
+      "_id": "req_21",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -700,7 +838,7 @@
       "method": "PATCH",
       "body": {
         "mimeType": "application/json",
-        "text": "{\n  \"action\": \"approve\",\n  \"notes\": \"Revisado contra el papel\",\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0\n}"
+        "text": "{\n  \"action\": \"approve\",\n  \"notes\": \"Revisado contra el papel\",\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0,\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"periodo_cerrado_override\": false,\n  \"periodo_cerrado_motivo\": \"texto\"\n}"
       },
       "parameters": [],
       "headers": [
@@ -714,17 +852,17 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/review",
-      "metaSortKey": 16,
+      "metaSortKey": 21,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_17",
+      "_id": "req_22",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "9c. Exactitud por origen (medida, no prometida)",
-      "description": "Lo que la muestra sostiene sobre el objetivo de exactitud.\n\nEl reporte no devuelve un porcentaje. Devuelve cuantos se revisaron, cuantos\nacertaron, y el intervalo que esos datos sostienen. Es menos vistoso y es la\nunica forma de que el numero signifique algo: con 25 revisiones, \"96%\" tiene\nun intervalo de [80%, 99%], y publicar el 96% sin el 80% seria afirmar una\ncerteza que nadie midio.\n\nY nunca promedia entre metodos de lectura. Un ticket leido con regex y uno\nleido con un modelo se reportan por separado, porque mezclarlos sube el\npromedio con el metodo que casi no falla y esconde al que falla.",
+      "description": "Lo que la muestra sostiene sobre el objetivo de exactitud.\n\nEl reporte no devuelve un porcentaje. Devuelve cuantos se revisaron, cuantos\nacertaron, y el intervalo que esos datos sostienen. Es menos vistoso y es la\nunica forma de que el numero signifique algo: con 25 revisiones, \"96%\" tiene\nun intervalo de [80%, 99%], y publicar el 96% sin el 80% seria afirmar una\ncerteza que nadie midio.\n\nY nunca promedia entre metodos de lectura. Un ticket leido con regex y uno\nleido con un modelo se reportan por separado, porque mezclarlos sube el\npromedio con el metodo que casi no falla y esconde al que falla.\n\nLa evidencia es SOLO la de la empresa activa: un `?company_id` suelto no\npuede prestar la exactitud medida en otra empresa.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -745,17 +883,17 @@
         }
       ],
       "url": "{{ base_url }}/tickets/accuracy",
-      "metaSortKey": 17,
+      "metaSortKey": 22,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_18",
+      "_id": "req_23",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "9. Muestreo del 5% (cuenta la exactitud)",
-      "description": "La muestra a revisar, y el conteo de lo ya verificado.\n\nLa lista se filtra SIEMPRE por un estado de la muestra, y por defecto es el\nPENDIENTE. Ese unico filtro hace las dos cosas:\n\n- Saca los tickets que NO estan en la muestra. El 95% que no fue elegido\n  tiene `spot_check_status` en NULL, y NULL no es igual a ningun estado, asi\n  que no puede colarse. Sin esto el endpoint devolvia los 10 000 tickets de\n  una empresa para que el revisor descartara a mano los que no tocan.\n\n- Saca lo ya revisado. Una cola de trabajo es trabajo: con 500 muestreados y\n  400 ya hechos, mezclar los dos deja la primera pagina con 20 cosas que\n  hacer entre 100 filas. Es el mismo criterio que usa la cola de revision,\n  y por la misma razon.\n\nAntes habia dos filtros, `IS NOT NULL` y el de estado. El primero resulto\nser redundante: quitarlo no cambia ninguna consulta, porque\n`status = 'PENDIENTE'` ya excluye los NULL. Se quito porque un filtro que\nno hace nada, con un comentario que afirma que es imprescindible, es peor\nque no tenerlo: el que lo lea creera que la garantia depende de ahi, y\ncambiara el otro sin avisar. La mutacion que borra el filtro de estado\n(`scripts/verify_spot_check_mutations.py`) es la que protege la garantia.\n\nContrato de los conteos, para que la pantalla no sea ambigua:\n  - `tickets` viene filtrado por estado\n  - `total_pendientes`, `total_revisados`, `aciertos` e `incorrectos` son\n    SIEMPRE globales\n\nAsi el encabezado no salta de 200 a 3 al filtrar, y se ve de entrada\ncuantos hay de cada clase. El filtro es para trabajar, no para perder de\nvista el tamano de la cola.",
+      "description": "La muestra a revisar, y el conteo de lo ya verificado.\n\nLa lista se filtra SIEMPRE por un estado de la muestra, y por defecto es el\nPENDIENTE. Ese unico filtro hace las dos cosas:\n\n- Saca los tickets que NO estan en la muestra. El 95% que no fue elegido\n  tiene `spot_check_status` en NULL, y NULL no es igual a ningun estado, asi\n  que no puede colarse. Sin esto el endpoint devolvia los 10 000 tickets de\n  una empresa para que el revisor descartara a mano los que no tocan.\n\n- Saca lo ya revisado. Una cola de trabajo es trabajo: con 500 muestreados y\n  400 ya hechos, mezclar los dos deja la primera pagina con 20 cosas que\n  hacer entre 100 filas. Es el mismo criterio que usa la cola de revision,\n  y por la misma razon.\n\nAntes habia dos filtros, `IS NOT NULL` y el de estado. El primero resulto\nser redundante: quitarlo no cambia ninguna consulta, porque\n`status = 'PENDIENTE'` ya excluye los NULL. Se quito porque un filtro que\nno hace nada, con un comentario que afirma que es imprescindible, es peor\nque no tenerlo: el que lo lea creera que la garantia depende de ahi, y\ncambiara el otro sin avisar. La mutacion que borra el filtro de estado\n(`scripts/verify_spot_check_mutations.py`) es la que protege la garantia.\n\nContrato de los conteos, para que la pantalla no sea ambigua:\n  - `tickets` viene filtrado por estado\n  - `total_pendientes`, `total_revisados`, `aciertos` e `incorrectos` son\n    SIEMPRE globales\n\nAsi el encabezado no salta de 200 a 3 al filtrar, y se ve de entrada\ncuantos hay de cada clase. El filtro es para trabajar, no para perder de\nvista el tamano de la cola.\n\nComo en la cola de revision, los conteos globales son globales DENTRO de la\nempresa activa: la muestra ajena no la ve quien opera aqui.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -788,12 +926,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/spot-check",
-      "metaSortKey": 18,
+      "metaSortKey": 23,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_19",
+      "_id": "req_24",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -816,12 +954,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/spot-check",
-      "metaSortKey": 19,
+      "metaSortKey": 24,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_20",
+      "_id": "req_25",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -830,7 +968,7 @@
       "method": "POST",
       "body": {
         "mimeType": "application/json",
-        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"company_id\": \"{{ company_id }}\"\n}"
+        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"company_id\": \"{{ company_id }}\",\n  \"tipo_gasto_id\": \"texto\"\n}"
       },
       "parameters": [],
       "headers": [
@@ -844,12 +982,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/",
-      "metaSortKey": 20,
+      "metaSortKey": 25,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_21",
+      "_id": "req_26",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -858,7 +996,7 @@
       "method": "PATCH",
       "body": {
         "mimeType": "application/json",
-        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0,\n  \"items\": [\n    \"texto\"\n  ]\n}"
+        "text": "{\n  \"provider_name\": \"OXXO\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"total_amount\": \"4094.80\",\n  \"tax_amount\": \"582.62\",\n  \"expense_date\": \"2026-09-15\",\n  \"category\": \"ALIMENTACION\",\n  \"tipo_gasto_id\": \"texto\",\n  \"raw_text\": \"Compra en tienda de autoservicio\",\n  \"subtotal\": 1.0,\n  \"ieps_amount\": 1.0,\n  \"pais\": \"texto\",\n  \"identificacion_fiscal\": \"texto\",\n  \"folio\": \"texto\",\n  \"metodo_pago\": \"texto\",\n  \"link_facturacion\": \"texto\",\n  \"periodo_cerrado_override\": false,\n  \"periodo_cerrado_motivo\": \"texto\",\n  \"items\": [\n    \"texto\"\n  ]\n}"
       },
       "parameters": [],
       "headers": [
@@ -872,17 +1010,17 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}",
-      "metaSortKey": 21,
+      "metaSortKey": 26,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_22",
+      "_id": "req_27",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "t3. Ver el comprobante original",
-      "description": "Los bytes del comprobante, tal como los subio la persona.\n\nEs lo que hace posible el muestreo: la pregunta \"¿la extraccion coincidio con\nel papel?\" solo tiene respuesta si hay papel. Y es lo que hace auditable un\nveredicto meses despues, cuando el papel ya no esta en la carpeta de\nquien lo subio.\n\nEl `Content-Type` sale de una lista cerrada y no de lo que declaro el\ncliente. Ver `app.models.ticket_document.content_type_servible`: servir\n`text/html` con bytes sin revisar seria XSS desde el propio dominio, con\nsesion iniciada, disparado por alguien de confianza de la empresa.",
+      "description": "Los bytes del comprobante, tal como los subio la persona.\n\nEs lo que hace posible el muestreo: la pregunta \"¿la extraccion coincidio con\nel papel?\" solo tiene respuesta si hay papel. Y es lo que hace auditable un\nveredicto meses despues, cuando el papel ya no esta en la carpeta de\nquien lo subio.\n\nEl `Content-Type` sale de una lista cerrada y no de lo que declaro el\ncliente. Ver `app.models.ticket_document.content_type_servible`: servir\n`text/html` con bytes sin revisar seria XSS desde el propio dominio, con\nsesion iniciada, disparado por alguien de confianza de la empresa.\n\n**Requiere autenticacion.** Sin ella, cualquier cliente externo que conozca\n(o adivine) un UUID de ticket puede descargar el comprobante fiscal de una\nempresa sin haber iniciado sesion. Es un BOLA clasico: el recurso existia y\nel unico control era que el id fuera dificil de adivinar, que no es un\ncontrol de acceso. Los UUIDs v4 son largos pero no secretos: aparecen en\nURLs, logs y respuestas de otros endpoints autenticados.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -896,12 +1034,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/documento",
-      "metaSortKey": 22,
+      "metaSortKey": 27,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_23",
+      "_id": "req_28",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -920,12 +1058,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/documento/vista-previa",
-      "metaSortKey": 23,
+      "metaSortKey": 28,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_24",
+      "_id": "req_29",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -944,12 +1082,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/documentos",
-      "metaSortKey": 24,
+      "metaSortKey": 29,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_25",
+      "_id": "req_30",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -981,12 +1119,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}/documento",
-      "metaSortKey": 25,
+      "metaSortKey": 30,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_26",
+      "_id": "req_31",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -1018,12 +1156,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/extract",
-      "metaSortKey": 26,
+      "metaSortKey": 31,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_27",
+      "_id": "req_32",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -1046,12 +1184,12 @@
         }
       ],
       "url": "{{ base_url }}/tickets/categoria",
-      "metaSortKey": 27,
+      "metaSortKey": 32,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_28",
+      "_id": "req_33",
       "parentId": "fld_05",
       "modified": 1759353600000,
       "created": 1759353600000,
@@ -1070,7 +1208,7 @@
         }
       ],
       "url": "{{ base_url }}/tickets/{{ ticket_id }}",
-      "metaSortKey": 28,
+      "metaSortKey": 33,
       "collectionId": "col_api",
       "_type": "request"
     },
@@ -1079,7 +1217,7 @@
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
-      "name": "Scan",
+      "name": "IA asistida",
       "environment": {},
       "metaSortKey": -994,
       "collectionId": "col_api",
@@ -1090,8 +1228,178 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_29",
+      "_id": "req_34",
       "parentId": "fld_06",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "ia1. Explicar un ticket (solo lectura; puede descartarse por numeros inventados)",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/ia-asistida/tickets/{{ ticket_id }}/explicacion",
+      "metaSortKey": 34,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_07",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Copiloto",
+      "environment": {},
+      "metaSortKey": -993,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_35",
+      "parentId": "fld_07",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "ia2. Preguntar en lenguaje natural (consulta predefinida; solo lectura)",
+      "description": "Responde una pregunta en espanol sobre los datos de UNA empresa.\n\nLa empresa sale de `X-Company-ID` (`EmpresaActiva`): sin cabecera con varias\nempresas la guardia responde 409 y con una sola la resuelve. Nunca se lee del\ncuerpo (`extra=\"forbid\"` en el schema), porque una segunda fuente de la\nempresa es una segunda verdad que un dia gana la equivocada.\n\nUna pregunta que no coincide con ninguna consulta NO es un error: responde\n200 con `estado=\"no_entendida\"` y la lista de lo que si se puede preguntar.\nUn 422 dejaria la pantalla sin nada que mostrar y sin decir que preguntar.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"pregunta\": \"texto\",\n  \"periodo\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/ia/consultar",
+      "metaSortKey": 35,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_08",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Expenses",
+      "environment": {},
+      "metaSortKey": -992,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_36",
+      "parentId": "fld_08",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "6c. Digitalizar DIRECTORIO (ruta permitida; reporta extensiones no permitidas)",
+      "description": "Lee un directorio y digitaliza solo lo que tiene extension permitida.\n\n`carpeta` VACIA usa la configurada (`TICKETS_INPUT_DIR`), que es el valor\nnormal y el que ya usaba el escaner. Si se escribe otra, el servicio la\nacepta solo si cae dentro de las raices de\n`TICKETS_SCAN_RUTAS_PERMITIDAS`; fuera de ahi responde 400 y no toca el\ndisco. Es la frontera que evita que un campo de texto se convierta en\nlectura arbitraria del servidor.\n\nLos archivos rechazados van en `archivos_no_permitidos` con su NOMBRE, no\ndentro de `archivos`: asi el cliente puede mostrar \"estos no se leyeron\"\nsin mezclarlos con los que si se leyeron y su veredicto.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/expenses/digitalizar-directorio",
+      "metaSortKey": 36,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_37",
+      "parentId": "fld_08",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "6b. Subir un LOTE (misma captura; respeta periodo cerrado)",
+      "description": "Digitaliza un lote de archivos y devuelve el resultado de cada uno.\n\nLa empresa se comprueba aqui, igual que en `POST /tickets/extract-and-create`:\nun `company_id` inexistente es un 404, no un lote de tickets huerfanos.\nQuien firma el override sale del token, nunca del cuerpo (regla 23 de\n`AGENTS.md`), por eso `autorizado_por` es `usuario.email` y no un campo\ndel formulario.\n\nLos archivos se procesan EN SECUENCIA y con una sola sesion. El router\nanterior usaba `asyncio.gather` con un semáforo de 3 sobre una sesion\ncompartida: `AsyncSession` no es concurrency-safe, y un `commit` de un\narchivo podia intercalarse con el `flush` de otro. La concurrencia se\nconsigue con mas workers, no compartiendo la sesion.",
+      "method": "POST",
+      "body": {
+        "mimeType": "multipart/form-data",
+        "params": [
+          {
+            "name": "files",
+            "type": "file",
+            "fileName": "",
+            "description": ""
+          },
+          {
+            "name": "company_id",
+            "value": "{{ company_id }}",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "periodo_cerrado_override",
+            "value": "false",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "periodo_cerrado_motivo",
+            "value": "texto",
+            "type": "text",
+            "description": ""
+          }
+        ]
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/expenses/upload-batch",
+      "metaSortKey": 37,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_09",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Scan",
+      "environment": {},
+      "metaSortKey": -991,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_38",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "4b. Archivos vistos  <- fija {{ file_id }}",
@@ -1134,7 +1442,7 @@
         }
       ],
       "url": "{{ base_url }}/scan/files",
-      "metaSortKey": 29,
+      "metaSortKey": 38,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -1146,8 +1454,8 @@
       ]
     },
     {
-      "_id": "req_30",
-      "parentId": "fld_06",
+      "_id": "req_39",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "4c. DIAGNOSTICO de un archivo ya escaneado, NO guarda",
@@ -1165,7 +1473,7 @@
         }
       ],
       "url": "{{ base_url }}/scan/files/{{ file_id }}/diagnostico",
-      "metaSortKey": 30,
+      "metaSortKey": 39,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -1177,8 +1485,8 @@
       ]
     },
     {
-      "_id": "req_31",
-      "parentId": "fld_06",
+      "_id": "req_40",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "5. Escanear carpeta (SI guarda)",
@@ -1200,17 +1508,17 @@
         }
       ],
       "url": "{{ base_url }}/scan/",
-      "metaSortKey": 31,
+      "metaSortKey": 40,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_32",
-      "parentId": "fld_06",
+      "_id": "req_41",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s1. Configuracion del escaner",
-      "description": "La configuracion efectiva del escaneo.\n\nSe expone porque el valor por defecto de la carpeta es una ruta de una\nmaquina concreta (`/Users/carloslott/...`). En cualquier otra maquina, en\nun contenedor o en la de otra persona, hay que cambiar la variable, y sin\neste endpoint la unica forma de saber si el cambio tomo efecto es correr un\nescaneo y mirar la ruta que salio en el resumen.\n\n`archivar_por_defecto` ESTA, y no es un dato de mas. Es lo que permite que la\ncasilla de la pantalla muestre el valor **real** en vez de suponerlo: sin este\ncampo, el front tendria que hardcodear `true` —porque asi viene por omision en\n`Settings`— y mentiria en cuanto alguien apagara `TICKETS_SCAN_ARCHIVAR` en el\n`.env`, que es justo lo que hace falta para probar el escaneo varias veces.\n\nUna casilla de archivado que arranca marcada cuando el archivado esta apagado es\nuna forma de mover comprobantes de carpeta sin querer, y el operador no tendria\nforma de saber por que desaparecieron de la bandeja.",
+      "description": "La configuracion efectiva del escaneo.\n\nSe expone porque el valor por defecto de la carpeta es una ruta de una\nmaquina concreta (`/Users/carloslott/...`). En cualquier otra maquina, en\nun contenedor o en la de otra persona, hay que cambiar la variable, y sin\neste endpoint la unica forma de saber si el cambio tomo efecto es correr un\nescaneo y mirar la ruta que salio en el resumen.\n\n`archivar_por_defecto` ESTA, y no es un dato de mas. Es lo que permite que la\ncasilla de la pantalla muestre el valor **real** en vez de suponerlo: sin este\ncampo, el front tendria que hardcodear `true` —porque asi viene por omision en\n`Settings`— y mentiria en cuanto alguien apagara `TICKETS_SCAN_ARCHIVAR` en el\n`.env`, que es justo lo que hace falta para probar el escaneo varias veces.\n\nUna casilla de archivado que arranca marcada cuando el archivado esta apagado es\nuna forma de mover comprobantes de carpeta sin querer, y el operador no tendria\nforma de saber por que desaparecieron de la bandeja.\n\n`rutas_permitidas` y `extensiones_permitidas` son las dos listas que la\npantalla de carga por lote necesita para no adivinar. Salen de las MISMAS\nfunciones que defiende el endpoint (`raices_permitidas` y la constante del\nservicio): si el front tuviera su propia copia, una ruta cambiada en el\n`.env` seguiria apareciendo como sugerencia y el 400 posterior pareceria un\nerror del servidor. Son informacion, no autorizacion: el back comprueba la\nruta de nuevo en cada peticion.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -1224,13 +1532,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/config",
-      "metaSortKey": 32,
+      "metaSortKey": 41,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_33",
-      "parentId": "fld_06",
+      "_id": "req_42",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s2b. Que modelo esta configurado y si esta instalado",
@@ -1248,13 +1556,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/ia",
-      "metaSortKey": 33,
+      "metaSortKey": 42,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_34",
-      "parentId": "fld_06",
+      "_id": "req_43",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s2. Estado del OCR (hay Tesseract?)",
@@ -1272,13 +1580,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/ocr",
-      "metaSortKey": 34,
+      "metaSortKey": 43,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_35",
-      "parentId": "fld_06",
+      "_id": "req_44",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s3. Resumen del escaneo",
@@ -1296,13 +1604,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/stats",
-      "metaSortKey": 35,
+      "metaSortKey": 44,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_36",
-      "parentId": "fld_06",
+      "_id": "req_45",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s4. Corridas del escaner",
@@ -1327,13 +1635,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/runs",
-      "metaSortKey": 36,
+      "metaSortKey": 45,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_37",
-      "parentId": "fld_06",
+      "_id": "req_46",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s5. Detalle de una corrida",
@@ -1351,13 +1659,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/runs/{{ corrida_id }}",
-      "metaSortKey": 37,
+      "metaSortKey": 46,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_38",
-      "parentId": "fld_06",
+      "_id": "req_47",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s6. Releer UN archivo (SI sobrescribe)",
@@ -1382,13 +1690,13 @@
         }
       ],
       "url": "{{ base_url }}/scan/files/{{ file_id }}/reprocess",
-      "metaSortKey": 38,
+      "metaSortKey": 47,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_39",
-      "parentId": "fld_06",
+      "_id": "req_48",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s7. Detalle de un archivo",
@@ -1406,13 +1714,61 @@
         }
       ],
       "url": "{{ base_url }}/scan/files/{{ file_id }}",
-      "metaSortKey": 39,
+      "metaSortKey": 48,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_40",
-      "parentId": "fld_06",
+      "_id": "req_49",
+      "parentId": "fld_09",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "s7b. Descargar el comprobante original",
+      "description": "El archivo escaneado, tal como esta, sin modificarlo.\n\nEs lo que faltaba en el Escaner: un archivo \"omitido\" (leido sin empresa,\nsin ticket) no tenia documento que mostrar, porque `VerDocumento` solo\nsabe mirar `ticket_documents`. Este endpoint sirve el papel de la carpeta\n—entrada o escaneados— para que en el detalle se vea el original al lado\nde los datos leidos, aunque todavia no haya ticket.\n\nEl `Content-Type` sale de una lista cerrada por los BYTES, igual que en\n`GET /tickets/{id}/documento`: un archivo que no esta en ella se sirve\ncomo `application/octet-stream`, que conserva los bytes intactos.\nRequiere autenticacion, como el de tickets: un UUID no es un secreto.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/scan/files/{{ file_id }}/documento",
+      "metaSortKey": 49,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_50",
+      "parentId": "fld_09",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "s7c. Vista previa del comprobante",
+      "description": "El archivo escaneado en un formato que el navegador SI pinta.\n\nSolo HEIC/HEIF se convierte a JPEG, con `vista_previa.convertir_a_jpeg`:\nun PDF, un JPEG o un PNG salen con sus bytes originales, sin tocarlos.\nLa conversion es una representacion para mostrar, no una reescritura:\nel archivo del disco y el documento guardado siguen intactos.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/scan/files/{{ file_id }}/documento/vista-previa",
+      "metaSortKey": 50,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_51",
+      "parentId": "fld_09",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s8. DEJAR LA BASE LIMPIA (destructivo, 4 cerrojos)",
@@ -1434,18 +1790,18 @@
         }
       ],
       "url": "{{ base_url }}/scan/reset",
-      "metaSortKey": 40,
+      "metaSortKey": 51,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_07",
+      "_id": "fld_10",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Usuarios",
       "environment": {},
-      "metaSortKey": -993,
+      "metaSortKey": -990,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -1454,8 +1810,36 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_41",
-      "parentId": "fld_07",
+      "_id": "req_52",
+      "parentId": "fld_10",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "u0. Alta de cuenta",
+      "description": "Registra una nueva cuenta en el sistema.\n\nSEGURIDAD\n---------\n- Requiere `UsuarioVerificado`: token y cabecera `X-Contrasena-Actual` de quien\n  ejecuta la operacion. Esto impide que un atacante con un token robado cree\n  nuevas cuentas con credenciales conocidas.\n- El correo se normaliza en minusculas y se rechaza con 409 si ya existe.\n- La contrasena se hashea con `hashear_contrasena` (scrypt N=2**17) y NUNCA se\n  almacena en texto plano.\n- La respuesta usa `UsuarioResponse`, por lo que el hash jamas se devuelve.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"email\": \"{{ email }}\",\n  \"nombre\": \"texto\",\n  \"password\": \"{{ password }}\",\n  \"perfil\": \"digitalizador\",\n  \"grupo\": \"operaciones\",\n  \"is_active\": true\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/usuarios",
+      "metaSortKey": 52,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_53",
+      "parentId": "fld_10",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "u1. Cuentas del sistema",
@@ -1492,13 +1876,13 @@
         }
       ],
       "url": "{{ base_url }}/usuarios",
-      "metaSortKey": 41,
+      "metaSortKey": 53,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_42",
-      "parentId": "fld_07",
+      "_id": "req_54",
+      "parentId": "fld_10",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "u2. Ver una cuenta",
@@ -1516,17 +1900,17 @@
         }
       ],
       "url": "{{ base_url }}/usuarios/{{ usuario_id }}",
-      "metaSortKey": 42,
+      "metaSortKey": 54,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_43",
-      "parentId": "fld_07",
+      "_id": "req_55",
+      "parentId": "fld_10",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "u3. Renombrar / dar de baja  (pide X-Contrasena-Actual)",
-      "description": "Cambia el nombre o da de baja la cuenta.\n\nLO QUE NO SE PUEDE CAMBIAR, Y POR QUE\n-------------------------------------\n\n- **`id`.** La PK la pone la base.\n- **`email`.** El correo va dentro de la clave del rate limit del login\n  (`rate_limit.esta_bloqueado(correo, ip)`). Cambiarlo deja de contar los\n  intentos de fuerza bruta de la cuenta antigua, y el bloqueo deja de\n  proteger. Por eso no hay `email` en `UsuarioUpdate`.\n- **`password_hash` directo.** Por aqui no se cambia una contrasena: se cambia\n  con el endpoint que exige la actual. Un `PATCH {\"password_hash\": \"...\"}`\n  aceptaria un hash cualquiera sin verificar la contrasena de nadie.\n\nDAR DE BAJA A LA CUENTA PROPIA\n------------------------------\n\nSe permite, y es decision. Bloquearlo tendria sentido si hubiera un\nadministrador que te pudiera reponer el acceso; sin roles, \"no te puedes dar de\nbaja\" es tambien \"no te puede dar de baja nadie\", y el unico camino seria el\nscript con la base de datos. Que sea el unico sistema con una sola cuenta y\nesta se cierre a si misma es un fallo de recuperacion, no un agujero: el\nefectivo del que se trata esta en la base y en los papeles.\n\nLo que si se bloquea es dar de baja a la **ultima cuenta activa**, que si es\nun agujero: deja el sistema entero sin puerta de entrada y la unica\nrecuperacion es entrar a Postgres a mano.",
+      "description": "Cambia el nombre o da de baja la cuenta.\n\nLO QUE NO SE PUEDE CAMBIAR, Y POR QUE\n-------------------------------------\n\n- **`id`.** La PK la pone la base.\n- **`email`.** El correo va dentro de la clave del rate limit del login\n  (`rate_limit.esta_bloqueado(correo, ip)`). Cambiarlo deja de contar los\n  intentos de fuerza bruta de la cuenta antigua, y el bloqueo deja de\n  proteger. Por eso no hay `email` en `UsuarioUpdate`.\n- **`password_hash` directo.** Por aqui no se cambia una contrasena: se cambia\n  con el endpoint que exige la actual. Un `PATCH {\"password_hash\": \"...\"}`\n  aceptaria un hash cualquiera sin verificar la contrasena de nadie.\n\nDAR DE BAJA A LA CUENTA PROPIA\n------------------------------\n\nSe permite, y es decision. Bloquearlo tendria sentido si hubiera un\nadministrador que te pudiera reponer el acceso; sin roles aqui, \"no te puedes\ndar de baja\" es tambien \"no te puede dar de baja nadie\", y el unico camino seria el\nscript con la base de datos. Que sea el unico sistema con una sola cuenta y\nesta se cierre a si misma es un fallo de recuperacion, no un agujero: el\nefectivo del que se trata esta en la base y en los papeles.\n\nLo que si se bloquea es dar de baja a la **ultima cuenta activa**, que si es\nun agujero: deja el sistema entero sin puerta de entrada y la unica\nrecuperacion es entrar a Postgres a mano.",
       "method": "PATCH",
       "body": {
         "mimeType": "application/json",
@@ -1548,17 +1932,17 @@
         }
       ],
       "url": "{{ base_url }}/usuarios/{{ usuario_id }}",
-      "metaSortKey": 43,
+      "metaSortKey": 55,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_44",
-      "parentId": "fld_07",
+      "_id": "req_56",
+      "parentId": "fld_10",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "u4. Cambiar contrasena  (pide X-Contrasena-Actual)",
-      "description": "Rota la contrasena de una cuenta.\n\nDOS PUERTAS, Y POR QUE HACE FALTA LAS DOS\n------------------------------------------\n\n- `X-Contrasena-Actual` (el header): la contrasena de **quien esta\n  llamando**. Es `UsuarioVerificado`, y es lo que impide que un token robado\n  tome la cuenta. Ver `deps.get_current_user_verificado`.\n- `contrasena_actual` (el cuerpo): la contrasena de **la cuenta que se va a\n  cambiar**. Es lo que impide que quien llama cambie la contrasena de OTRA\n  cuenta sin saber la de esa cuenta.\n\nSon la misma palabra y no se pueden fusionar, porque responden a preguntas\ndistintas: \"quien eres tu\" y \"de quien es esta cuenta\". Con una sola, un\natacante con un token robado podria cambiar la contrasena de cualquiera, que\nes el takeover permanente que `CambioContrasenaRequest` documenta.\n\nY POR QUE NO SE INVALIDAN LOS TOKENS\n------------------------------------\n\nPorque no hay forma de hacerlo. `crear_token` firma con `SECRET_KEY` y sin un\n`jti` ni una lista de revocacion, un token emitido antes del cambio sigue\nsiendo criptograficamente valido hasta que caduca (8 horas). `AGENTS.md` ya lo\ndice de `SECRET_KEY`: \"lo que NO hay es revocacion de tokens: uno robado vive\n8 horas\". Rotar la contrasena acorta la ventana a partir del siguiente login,\nno de golpe, y decirlo aqui es mejor que prometer lo que no hace.\n\nCuando la cuenta es la propia, esto no importa: la sesion del que la rotó\nsigue viva, que es lo comodo. Cuando es otra, es lo que hay.",
+      "description": "Rota la contrasena de una cuenta.\n\nDOS PUERTAS, Y POR QUE HACE FALTA LAS DOS\n------------------------------------------\n\n- `X-Contrasena-Actual` (el header): la contrasena de **quien esta\n  llamando**. Es `UsuarioVerificado`, y es lo que impide que un token robado\n  tome la cuenta. Ver `deps.get_current_user_verificado`.\n- `contrasena_actual` (el cuerpo): la contrasena de **la cuenta que se va a\n  cambiar**. Es lo que impide que quien llama cambie la contrasena de OTRA\n  cuenta sin saber la de esa cuenta.\n\nSon la misma palabra y no se pueden fusionar, porque responden a preguntas\ndistintas: \"quien eres tu\" y \"de quien es esta cuenta\". Con una sola, un\natacante con un token robado podria cambiar la contrasena de cualquiera, que\nes el takeover permanente que `CambioContrasenaRequest` documenta.\n\nY QUE PASA CON LOS TOKENS\n-------------------------\n\nSe revocan las sesiones CONOCIDAS de la cuenta (`tokens_revocados`,\nappend-only), incluida la propia si es la cuenta de quien llama. Quien\nrotó su clave tiene que volver a entrar: es incómodo, pero es lo único que\nhace que \"cambiar la contrasena\" signifique algo para un token robado.\n\nUn token emitido pero nunca usado no tiene fila de actividad y no se puede\nnombrar: sigue vivo hasta `exp`. No se inventa un `jti` para el: la base\nno puede revocar lo que no conoce, y decirlo aqui evita prometer una\nrevocacion total que no existe.",
       "method": "POST",
       "body": {
         "mimeType": "application/json",
@@ -1580,18 +1964,138 @@
         }
       ],
       "url": "{{ base_url }}/usuarios/{{ usuario_id }}/contrasena",
-      "metaSortKey": 44,
+      "metaSortKey": 56,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_08",
+      "_id": "req_57",
+      "parentId": "fld_10",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "u5. Roles en la empresa activa  <- solo owner/admin",
+      "description": "Las cuentas y sus roles EN la empresa activa.\n\nNo es `GET /companies`: aqui la pregunta es quien trabaja en ESTA empresa\ny con que autoridad, no que empresas existen en el sistema.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/usuarios/membresias",
+      "metaSortKey": 57,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_58",
+      "parentId": "fld_10",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "u6. Dar acceso con un rol (pide X-Contrasena-Actual)",
+      "description": "Da acceso a una cuenta ya creada, con un rol en la empresa activa.\n\nLa empresa NO se toma del cuerpo: viene de `X-Company-ID`, validado contra\nlas membresias del que llama. Un `company_id` en el JSON recibe 422.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"user_id\": \"texto\",\n  \"rol\": \"owner\",\n  \"activo\": true\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        },
+        {
+          "name": "X-Contrasena-Actual",
+          "value": "{{ contrasena_actual }}"
+        }
+      ],
+      "url": "{{ base_url }}/usuarios/membresias",
+      "metaSortKey": 58,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_59",
+      "parentId": "fld_10",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "u7. Cambiar rol o quitar acceso (pide X-Contrasena-Actual)",
+      "description": "Cambia el rol o deja sin acceso a la cuenta EN la empresa activa.\n\nDar de baja la membresia (`activo=false`) no borra la fila ni la cuenta:\nes la misma decision que `is_active` en `users`, pero con alcance de empresa.",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"rol\": \"owner\",\n  \"activo\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        },
+        {
+          "name": "X-Contrasena-Actual",
+          "value": "{{ contrasena_actual }}"
+        }
+      ],
+      "url": "{{ base_url }}/usuarios/membresias/{{ usuario_id }}",
+      "metaSortKey": 59,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_60",
+      "parentId": "fld_10",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "u8. Reset administrativo de clave (pide X-Contrasena-Actual)",
+      "description": "Fija la clave de otra cuenta, firmada por un administrador de la empresa.\n\nNo es el endpoint anterior con un permiso distinto: son dos preguntas.\n`POST /{id}/contrasena` prueba que quien llama conoce la clave DE ESA\ncuenta, y sirve para cambiar la propia. Aqui nadie puede conocer la clave\najena: la prueba es la contrasena DE QUIEN ADMINISTRA (`UsuarioVerificado`)\nmas su rol en la empresa (`Administrador`). Sin las dos, un token robado\nbastaria para tomar permanentemente la cuenta de otro.\n\nLa clave nueva no se guarda en texto, no se devuelve y nunca entra en la\nauditoria. Las sesiones conocidas de la cuenta quedan revocadas, con el\nmotivo `reset_administrativo` en `tokens_revocados`. Un token emitido pero\nnunca usado no tiene `jti` conocido por la base y vive hasta `exp`: es la\nventana que queda, y se dice aqui en vez de disimularla.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"contrasena_nueva\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        },
+        {
+          "name": "X-Contrasena-Actual",
+          "value": "{{ contrasena_actual }}"
+        }
+      ],
+      "url": "{{ base_url }}/usuarios/{{ usuario_id }}/contrasena-admin",
+      "metaSortKey": 60,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_11",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Inventario",
       "environment": {},
-      "metaSortKey": -992,
+      "metaSortKey": -989,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -1600,8 +2104,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_45",
-      "parentId": "fld_08",
+      "_id": "req_61",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i1. Lineas sin producto (la cola de trabajo)",
@@ -1626,13 +2130,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/cola",
-      "metaSortKey": 45,
+      "metaSortKey": 61,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_46",
-      "parentId": "fld_08",
+      "_id": "req_62",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i2. Compras  <- fija {{ compra_id }}",
@@ -1675,13 +2179,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras",
-      "metaSortKey": 46,
+      "metaSortKey": 62,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_47",
-      "parentId": "fld_08",
+      "_id": "req_63",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i3. Ver una compra",
@@ -1699,13 +2203,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras/{{ compra_id }}",
-      "metaSortKey": 47,
+      "metaSortKey": 63,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_48",
-      "parentId": "fld_08",
+      "_id": "req_64",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i4. Asignar producto a una linea",
@@ -1727,13 +2231,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras/items/{{ item_id }}/producto",
-      "metaSortKey": 48,
+      "metaSortKey": 64,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_49",
-      "parentId": "fld_08",
+      "_id": "req_65",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i5. Autorizar  << SUMA STOCK, no se deshace",
@@ -1755,13 +2259,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras/{{ compra_id }}/confirmar",
-      "metaSortKey": 49,
+      "metaSortKey": 65,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_50",
-      "parentId": "fld_08",
+      "_id": "req_66",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i6. Rechazar: no es una compra",
@@ -1783,13 +2287,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras/{{ compra_id }}/rechazar",
-      "metaSortKey": 50,
+      "metaSortKey": 66,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_51",
-      "parentId": "fld_08",
+      "_id": "req_67",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i7. Deshacer el rechazo",
@@ -1807,13 +2311,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/compras/{{ compra_id }}/reabrir",
-      "metaSortKey": 51,
+      "metaSortKey": 67,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_52",
-      "parentId": "fld_08",
+      "_id": "req_68",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i8. El kardex",
@@ -1850,13 +2354,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/movimientos",
-      "metaSortKey": 52,
+      "metaSortKey": 68,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_53",
-      "parentId": "fld_08",
+      "_id": "req_69",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i9. Venta o ajuste  << SUMA/RESTA STOCK, no se deshace",
@@ -1885,13 +2389,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/movimientos",
-      "metaSortKey": 53,
+      "metaSortKey": 69,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_54",
-      "parentId": "fld_08",
+      "_id": "req_70",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i10. Catalogo de productos (con stock)",
@@ -1928,13 +2432,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/productos",
-      "metaSortKey": 54,
+      "metaSortKey": 70,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_55",
-      "parentId": "fld_08",
+      "_id": "req_71",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i11. Alta manual de producto",
@@ -1963,13 +2467,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/productos",
-      "metaSortKey": 55,
+      "metaSortKey": 71,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_56",
-      "parentId": "fld_08",
+      "_id": "req_72",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i12. Ver un producto",
@@ -1994,13 +2498,13 @@
         }
       ],
       "url": "{{ base_url }}/inventario/productos/{{ producto_id }}",
-      "metaSortKey": 56,
+      "metaSortKey": 72,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_57",
-      "parentId": "fld_08",
+      "_id": "req_73",
+      "parentId": "fld_11",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "i13. Renombrar / verificar / dar de baja",
@@ -2029,18 +2533,18 @@
         }
       ],
       "url": "{{ base_url }}/inventario/productos/{{ producto_id }}",
-      "metaSortKey": 57,
+      "metaSortKey": 73,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_09",
+      "_id": "fld_12",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Bank Transactions",
       "environment": {},
-      "metaSortKey": -991,
+      "metaSortKey": -988,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -2049,12 +2553,12 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_58",
-      "parentId": "fld_09",
+      "_id": "req_74",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Movimientos bancarios",
-      "description": "List bank transactions with optional company filter.",
+      "description": "List bank transactions with optional company filter.\n\nCon membresia, la empresa del token gana: un `?company_id` suelto no puede\nampliar la lista a otra empresa. Sin membresias se respeta el filtro antiguo.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -2078,6 +2582,18 @@
           "value": "100",
           "disabled": false,
           "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
         }
       ],
       "headers": [
@@ -2087,7 +2603,7 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/",
-      "metaSortKey": 58,
+      "metaSortKey": 74,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -2099,8 +2615,8 @@
       ]
     },
     {
-      "_id": "req_59",
-      "parentId": "fld_09",
+      "_id": "req_75",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5b. Alta manual de un movimiento",
@@ -2122,13 +2638,13 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/",
-      "metaSortKey": 59,
+      "metaSortKey": 75,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_60",
-      "parentId": "fld_09",
+      "_id": "req_76",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5c. Subir CSV (SOLO previsualiza, no guarda)",
@@ -2201,13 +2717,13 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/import-csv",
-      "metaSortKey": 60,
+      "metaSortKey": 76,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_61",
-      "parentId": "fld_09",
+      "_id": "req_77",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5d. Subir CSV y guardar",
@@ -2286,13 +2802,13 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/import-csv-and-create",
-      "metaSortKey": 61,
+      "metaSortKey": 77,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_62",
-      "parentId": "fld_09",
+      "_id": "req_78",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5e. Ver un movimiento",
@@ -2310,13 +2826,13 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/{{ transaction_id }}",
-      "metaSortKey": 62,
+      "metaSortKey": 78,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_63",
-      "parentId": "fld_09",
+      "_id": "req_79",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5f. Corregir un movimiento",
@@ -2338,13 +2854,13 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/{{ transaction_id }}",
-      "metaSortKey": 63,
+      "metaSortKey": 79,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_64",
-      "parentId": "fld_09",
+      "_id": "req_80",
+      "parentId": "fld_12",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r5g. Borrar un movimiento",
@@ -2362,18 +2878,18 @@
         }
       ],
       "url": "{{ base_url }}/bank-transactions/{{ transaction_id }}",
-      "metaSortKey": 64,
+      "metaSortKey": 80,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_10",
+      "_id": "fld_13",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
-      "name": "Reconciliations",
+      "name": "Bancos y cuentas",
       "environment": {},
-      "metaSortKey": -990,
+      "metaSortKey": -987,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -2382,12 +2898,341 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_65",
-      "parentId": "fld_10",
+      "_id": "req_81",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b1. Registrar banco (catalogo global; solo owner/admin)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"alias\": \"\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/",
+      "metaSortKey": 81,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_82",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b2. Bancos registrados",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "incluir_inactivos",
+          "value": "False",
+          "disabled": true,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/",
+      "metaSortKey": 82,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_83",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b3. Corregir un banco",
+      "description": "",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"alias\": \"texto\",\n  \"activo\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/{{ banco_id }}",
+      "metaSortKey": 83,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_84",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b4. Dar de baja un banco (deja de identificar estados)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/{{ banco_id }}/desactivar",
+      "metaSortKey": 84,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_85",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b5. Registrar cuenta de la empresa (solo owner/admin)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"banco_id\": \"texto\",\n  \"alias\": \"texto\",\n  \"numero_cuenta\": \"texto\",\n  \"clabe\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas",
+      "metaSortKey": 85,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_86",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b6. Cuentas de la empresa (enmascaradas)",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "incluir_inactivas",
+          "value": "False",
+          "disabled": true,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas",
+      "metaSortKey": 86,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_87",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b7. Corregir una cuenta",
+      "description": "",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"alias\": \"texto\",\n  \"clabe\": \"texto\",\n  \"activa\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas/{{ cuenta_id }}",
+      "metaSortKey": 87,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_88",
+      "parentId": "fld_13",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "b8. Dar de baja una cuenta",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/bancos/cuentas/{{ cuenta_id }}/desactivar",
+      "metaSortKey": 88,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_14",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Estados de cuenta",
+      "environment": {},
+      "metaSortKey": -986,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_89",
+      "parentId": "fld_14",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "e1. Leer estado de cuenta (preview firmado; NO guarda movimientos)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "multipart/form-data",
+        "params": [
+          {
+            "name": "file",
+            "type": "file",
+            "fileName": "",
+            "description": ""
+          },
+          {
+            "name": "cuenta_id",
+            "value": "texto",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "decimal_separator",
+            "value": ".",
+            "type": "text",
+            "description": ""
+          },
+          {
+            "name": "thousands_separator",
+            "value": ",",
+            "type": "text",
+            "description": ""
+          }
+        ]
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/estados-cuenta/preview",
+      "metaSortKey": 89,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_90",
+      "parentId": "fld_14",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "e2. Confirmar y guardar (cuenta y filas salen del token; la persona firma)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"preview_token\": \"texto\",\n  \"cuenta_confirmada\": false,\n  \"filas\": [\n    \"texto\"\n  ]\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/estados-cuenta/confirmar",
+      "metaSortKey": 90,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_15",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Reconciliations",
+      "environment": {},
+      "metaSortKey": -985,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_91",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1. Conciliaciones  <- fija {{ reconciliation_id }}",
-      "description": "List reconciliations with optional filters.",
+      "description": "List reconciliations with optional filters.\n\nCon membresia la empresa activa manda; sin ella se respeta el filtro antiguo.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -2426,7 +3271,7 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/",
-      "metaSortKey": 65,
+      "metaSortKey": 91,
       "collectionId": "col_api",
       "_type": "request",
       "scripts": [
@@ -2438,8 +3283,8 @@
       ]
     },
     {
-      "_id": "req_66",
-      "parentId": "fld_10",
+      "_id": "req_92",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1b. Crear una conciliacion a mano",
@@ -2461,13 +3306,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/",
-      "metaSortKey": 66,
+      "metaSortKey": 92,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_67",
-      "parentId": "fld_10",
+      "_id": "req_93",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2. Correr el motor de conciliacion",
@@ -2489,13 +3334,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/run",
-      "metaSortKey": 67,
+      "metaSortKey": 93,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_68",
-      "parentId": "fld_10",
+      "_id": "req_94",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2b. Ver una conciliacion",
@@ -2513,13 +3358,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 68,
+      "metaSortKey": 94,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_69",
-      "parentId": "fld_10",
+      "_id": "req_95",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r3. Corregir un veredicto a mano",
@@ -2541,13 +3386,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 69,
+      "metaSortKey": 95,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_70",
-      "parentId": "fld_10",
+      "_id": "req_96",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r4. Borrar una conciliacion",
@@ -2565,13 +3410,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/{{ reconciliation_id }}",
-      "metaSortKey": 70,
+      "metaSortKey": 96,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_71",
-      "parentId": "fld_10",
+      "_id": "req_97",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r6. Exportar Excel",
@@ -2614,13 +3459,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/excel",
-      "metaSortKey": 71,
+      "metaSortKey": 97,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_72",
-      "parentId": "fld_10",
+      "_id": "req_98",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r7. Exportar CONTPAQI",
@@ -2669,13 +3514,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/contpaqi",
-      "metaSortKey": 72,
+      "metaSortKey": 98,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_73",
-      "parentId": "fld_10",
+      "_id": "req_99",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r8. Exportar generico",
@@ -2724,13 +3569,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/export/generic",
-      "metaSortKey": 73,
+      "metaSortKey": 99,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_74",
-      "parentId": "fld_10",
+      "_id": "req_100",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r9. Mapeos contables  <- fija {{ mapping_id }}",
@@ -2755,13 +3600,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings",
-      "metaSortKey": 74,
+      "metaSortKey": 100,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_75",
-      "parentId": "fld_10",
+      "_id": "req_101",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r10. Crear mapeo contable",
@@ -2783,13 +3628,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings",
-      "metaSortKey": 75,
+      "metaSortKey": 101,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_76",
-      "parentId": "fld_10",
+      "_id": "req_102",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r11. Ver un mapeo",
@@ -2807,13 +3652,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 76,
+      "metaSortKey": 102,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_77",
-      "parentId": "fld_10",
+      "_id": "req_103",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r12. Corregir un mapeo",
@@ -2835,13 +3680,13 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 77,
+      "metaSortKey": 103,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_78",
-      "parentId": "fld_10",
+      "_id": "req_104",
+      "parentId": "fld_15",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r13. Borrar un mapeo",
@@ -2859,18 +3704,18 @@
         }
       ],
       "url": "{{ base_url }}/reconciliations/mappings/{{ mapping_id }}",
-      "metaSortKey": 78,
+      "metaSortKey": 104,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_11",
+      "_id": "fld_16",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Reports",
       "environment": {},
-      "metaSortKey": -989,
+      "metaSortKey": -984,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -2879,8 +3724,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_79",
-      "parentId": "fld_11",
+      "_id": "req_105",
+      "parentId": "fld_16",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r1. Informe de cierre (JSON, para revisar antes de firmar)",
@@ -2911,13 +3756,13 @@
         }
       ],
       "url": "{{ base_url }}/reports/cierre-mensual",
-      "metaSortKey": 79,
+      "metaSortKey": 105,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_80",
-      "parentId": "fld_11",
+      "_id": "req_106",
+      "parentId": "fld_16",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "r2. Descargar el PDF  <- lo que se entrega al cliente",
@@ -2948,18 +3793,49 @@
         }
       ],
       "url": "{{ base_url }}/reports/cierre-mensual.pdf",
-      "metaSortKey": 80,
+      "metaSortKey": 106,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_12",
+      "_id": "req_107",
+      "parentId": "fld_16",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "r3. Tickets sin factura del periodo (lo que falta para deducir)",
+      "description": "Los tickets del periodo que siguen sin CFDI, y el dinero en riesgo.\n\nLa empresa sale de `X-Company-ID` (`EmpresaActiva`), no de la query: este\nes un reporte fiscal y sumar dos contribuyentes en una cifra seria entregar\nun documento que no corresponde a nadie. Sin empresa no hay reporte; el\nservicio nunca ve un `company_id` opcional.\n\n`usuario` no se usa en el cuerpo, pero se declara para que la ruta siga\ncubierta por la autenticacion y la guardia de permisos, igual que el resto\nde `/reports`.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "periodo",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/reports/pendientes-facturar",
+      "metaSortKey": 107,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_17",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Auditoria",
       "environment": {},
-      "metaSortKey": -988,
+      "metaSortKey": -983,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -2968,8 +3844,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_81",
-      "parentId": "fld_12",
+      "_id": "req_108",
+      "parentId": "fld_17",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "a1. Evento de auditoria  <- navegacion/pantalla",
@@ -2991,13 +3867,13 @@
         }
       ],
       "url": "{{ base_url }}/auditoria/evento",
-      "metaSortKey": 81,
+      "metaSortKey": 108,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "req_82",
-      "parentId": "fld_12",
+      "_id": "req_109",
+      "parentId": "fld_17",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "a2. Rastro de auditoria  (SOLO perfiles privilegiados; los demas, 403)",
@@ -3052,18 +3928,18 @@
         }
       ],
       "url": "{{ base_url }}/auditoria",
-      "metaSortKey": 82,
+      "metaSortKey": 109,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_13",
+      "_id": "fld_18",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Sistema",
       "environment": {},
-      "metaSortKey": -987,
+      "metaSortKey": -982,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3072,8 +3948,8 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_83",
-      "parentId": "fld_13",
+      "_id": "req_110",
+      "parentId": "fld_18",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "s1. Respaldo de la base de datos  (descarga SQL, solo admin)",
@@ -3091,18 +3967,18 @@
         }
       ],
       "url": "{{ base_url }}/sistema/backup",
-      "metaSortKey": 83,
+      "metaSortKey": 110,
       "collectionId": "col_api",
       "_type": "request"
     },
     {
-      "_id": "fld_14",
+      "_id": "fld_19",
       "parentId": "col_api",
       "modified": 1759353600000,
       "created": 1759353600000,
-      "name": "Sin /api/v1",
+      "name": "Caja chica",
       "environment": {},
-      "metaSortKey": -986,
+      "metaSortKey": -981,
       "collectionId": "col_api",
       "auth": {
         "type": "bearer",
@@ -3111,12 +3987,707 @@
       "_type": "request_group"
     },
     {
-      "_id": "req_84",
-      "parentId": "fld_14",
+      "_id": "req_111",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc2. Listar cajas",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "company_id",
+          "value": "{{ company_id }}",
+          "disabled": false,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/",
+      "metaSortKey": 111,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_112",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc1. Abrir caja chica  <- fija {{ caja_id }}",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"company_id\": \"{{ company_id }}\",\n  \"responsable_id\": \"texto\",\n  \"nombre\": \"texto\",\n  \"monto_inicial\": 1.0,\n  \"umbral_alerta\": \"0.00\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/",
+      "metaSortKey": 112,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_113",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc3. Ver caja y su kardex",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}",
+      "metaSortKey": 113,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_114",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc4. Corregir nombre / responsable / umbral",
+      "description": "",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"umbral_alerta\": 1.0,\n  \"responsable_id\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}",
+      "metaSortKey": 114,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_115",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc9. Cerrar caja (solo desde en_revision)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/cerrar",
+      "metaSortKey": 115,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_116",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc10. Conciliar caja contra el banco (solo lectura)",
+      "description": "Reposiciones de la caja cruzadas contra movimientos del banco.\n\nEl prefijo lleva dos segmentos, asi que no choca con `/{caja_id}`; aun asi\nse declara antes para que nadie tenga que acordarse de la trampa de FastAPI.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/conciliacion-bancaria",
+      "metaSortKey": 116,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_117",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc7. Enviar a revision (congela movimientos)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/en-revision",
+      "metaSortKey": 117,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_118",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc6. Kardex de la caja",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/movimientos",
+      "metaSortKey": 118,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_119",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc5. Registrar movimiento  (banco solo si origen_fondo=banco)",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"company_id\": \"{{ company_id }}\",\n  \"tipo\": \"apertura\",\n  \"monto\": 1.0,\n  \"origen_fondo\": \"efectivo\",\n  \"banco_nombre\": \"texto\",\n  \"referencia_bancaria\": \"texto\",\n  \"ticket_id\": \"{{ ticket_id }}\",\n  \"notas\": \"texto\",\n  \"closed_at\": \"texto\",\n  \"resta\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/movimientos",
+      "metaSortKey": 119,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_120",
+      "parentId": "fld_19",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "cc8. Reabrir una caja en revision",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/caja-chica/{{ caja_id }}/reabrir",
+      "metaSortKey": 120,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_20",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Duplicados",
+      "environment": {},
+      "metaSortKey": -980,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_121",
+      "parentId": "fld_20",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "d1. Buscar duplicado por huella fiscal ANTES de contar el gasto",
+      "description": "",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"company_id\": \"{{ company_id }}\",\n  \"provider_tax_id\": \"PSA430615KJ9\",\n  \"folio\": \"texto\",\n  \"expense_date\": \"2026-09-15\",\n  \"total_amount\": \"4094.80\",\n  \"excluir_ticket_id\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/duplicados/buscar",
+      "metaSortKey": 121,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_122",
+      "parentId": "fld_20",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "d2. Resumen de duplicados (total sin contar dos veces)",
+      "description": "",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "company_id",
+          "value": "{{ company_id }}",
+          "disabled": false,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/duplicados/resumen",
+      "metaSortKey": 122,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_21",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Tipos de gasto",
+      "environment": {},
+      "metaSortKey": -979,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_123",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g1. Sembrar cuentas basicas (POST: es una escritura idempotente)",
+      "description": "Crea las cuentas basicas que falten. Idempotente.\n\nExiste porque el catalogo depende de la empresa y una migracion no puede\nsembrarlo (ver la nota de la migracion 0018). Para una empresa nueva se llama\nsola al crearla; este endpoint es el botón de la pantalla para las que ya\nexisten, y se puede volver a pulsar sin que rompa nada.\n\n**POST y no GET.** Si fuera GET la guardia global lo clasificaria como lectura\ny un `viewer` podria escribir el catalogo con solo mirar una pantalla. Una\nsiembra es una escritura, aunque sea idempotente y no borre nada.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/sembrar",
+      "metaSortKey": 123,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_124",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g2. Listar cuentas de la empresa activa",
+      "description": "Las cuentas de la empresa activa.\n\nNo se acepta `company_id` del cliente: `EmpresaActiva` lo resuelve contra las\nmembresias de la BD en esta misma peticion, y la guardia de `api_router`\nrechaza ademas cualquier `company_id` declarado que no concuerde. Aceptarlo\naqui seria escribir en la cuenta de otra.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "incluir_inactivos",
+          "value": "False",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "q",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "skip",
+          "value": "0",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "limit",
+          "value": "100",
+          "disabled": false,
+          "description": ""
+        },
+        {
+          "name": "ordenar_por",
+          "value": "",
+          "disabled": true,
+          "description": ""
+        },
+        {
+          "name": "direccion",
+          "value": "asc",
+          "disabled": false,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto",
+      "metaSortKey": 124,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_125",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g3. Crear una cuenta",
+      "description": "Da de alta una cuenta.\n\nLa clave se normaliza a mayusculas en el servicio, no aqui: `Renta` y `renta`\nson la misma cuenta y si se guardaran distintas el cierre las contaria dos\nveces.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"clave\": \"texto\",\n  \"nombre\": \"texto\",\n  \"variable\": true\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto",
+      "metaSortKey": 125,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_126",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g4. Corregir o dar de baja una cuenta (activo=false)",
+      "description": "Edita una cuenta.\n\nEl `exclude_unset` lo aplica FastAPI antes de llegar al servicio, asi que\n`nombre=None` llego como \"no lo mandaste\" y no como \"ponlo en null\" (regla 22).",
+      "method": "PATCH",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"nombre\": \"texto\",\n  \"variable\": false,\n  \"activo\": false\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/{{ tipo_id }}",
+      "metaSortKey": 126,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_127",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g5. Clasificar la seleccion de una vez (avisa si no clasifico todo)",
+      "description": "Clasifica la seleccion de la barra con una sola operacion.\n\nLa ruta literal va antes que `/tickets/{ticket_id}/cuenta` por la regla de\nque el primer match gana. No son del mismo largo, pero la convencion evita\nque un dia se anada `/tickets/{algo}` y la nueva ruta muera sin respuesta.",
+      "method": "PUT",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"ticket_ids\": [\n    \"{{ ticket_id }}\"\n  ],\n  \"tipo_gasto_id\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/tickets/cuenta",
+      "metaSortKey": 127,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_128",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g5b. Asignar cuenta a un ticket (escribe id y texto juntos)",
+      "description": "Le pone (o le quita) la cuenta a un gasto.\n\nMandar `tipo_gasto_id: null` lo deja SIN CLASIFICAR. Es una respuesta valida y\nno un error: significa \"todavia no lo se\", y es la unica forma de corregir\nuna cuenta mal puesta.",
+      "method": "PUT",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"tipo_gasto_id\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/cuenta",
+      "metaSortKey": 128,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_129",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g6. Cuenta por omision de un producto (NO se hereda al gasto)",
+      "description": "Le pone la cuenta por omision a un producto.\n\nNO copia nada a ningun gasto. Lo que se compre de ese producto puede ir a otra\ncuenta, y heredarla seria decidir por la persona en que se imputa un gasto.",
+      "method": "PUT",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"tipo_gasto_id\": \"texto\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/productos/{{ producto_id }}/cuenta",
+      "metaSortKey": 129,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_130",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g7. Conteo de autorizaciones",
+      "description": "Cuantos gastos hay de cada estado. Para la cabecera de la pantalla.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/autorizacion",
+      "metaSortKey": 130,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_131",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g8. Cola de autorizacion (datos planos, sin raw_text)",
+      "description": "La cola: los gastos que todavia nadie ha decidido.\n\nDevuelve datos planos y NO los `TicketResponse` completos, a proposito: esta\npantalla necesita commerce, monto, fecha y cuenta, y nada mas. Mandar el\n`raw_text` de 20 000 caracteres por cada pendiente es lo que hace que una\npantalla con 200 filas se sienta lenta.",
+      "method": "GET",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [
+        {
+          "name": "limite",
+          "value": "200",
+          "disabled": false,
+          "description": ""
+        }
+      ],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/autorizacion/pendientes",
+      "metaSortKey": 131,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_132",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g9. Autorizar un gasto (firma del token; exige APROBAR)",
+      "description": "Aprueba un gasto.\n\n## POR QUE EL CUERPO ESTA VACIO Y SIN embargo SE ACEPTA\n\nPara que el cliente pueda mandar `{}` y no un 422, y para que quede\nexplicito en la firma que aqui no se acepta ninguna decision: ni quien\nautoriza (sale del token) ni el motivo (aprobar no lleva motivo). Un\nendpoint de \"haz esto\" con un cuerpo que no dice nada es raro, pero un\nendpoint donde el cuerpo PODRIA decir quien autorizo es peor.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": ""
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/autorizar",
+      "metaSortKey": 132,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "req_133",
+      "parentId": "fld_21",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "g10. Rechazar con motivo (exige APROBAR)",
+      "description": "Rechaza un gasto. El motivo va en el cuerpo y es obligatorio.",
+      "method": "POST",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"motivo\": \"El papel estaba borroso; subo la foto mejor\"\n}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ token }}"
+        }
+      ],
+      "url": "{{ base_url }}/tipos-gasto/tickets/{{ ticket_id }}/rechazar",
+      "metaSortKey": 133,
+      "collectionId": "col_api",
+      "_type": "request"
+    },
+    {
+      "_id": "fld_22",
+      "parentId": "col_api",
+      "modified": 1759353600000,
+      "created": 1759353600000,
+      "name": "Sin /api/v1",
+      "environment": {},
+      "metaSortKey": -978,
+      "collectionId": "col_api",
+      "auth": {
+        "type": "bearer",
+        "token": "{{ token }}"
+      },
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_134",
+      "parentId": "fld_22",
       "modified": 1759353600000,
       "created": 1759353600000,
       "name": "Health",
-      "description": "El chequeo de vida, y de qué la app depende para funcionar.\n\n## POR QUE CONSULTA LA BASE Y NO SOLO EL PROCESO\n\nMEDIDO en este repo antes de este cambio: con `expense_pgvector` parado,\neste endpoint respondía **200 `{\"status\": \"healthy\"}`**. El contenedor se\ndeclaraba `healthy` y `docker compose ps` decía que todo estaba en orden\nmientras **ninguna ruta que lea datos funcionaba**: cada una devolvía 500\npor conexión rechazada.\n\nEso es un healthcheck que no sabe nada, y el daño no es solo theoretical:\nes el que decide si `expense-front` puede levantarse\n(`depends_on: service_healthy`). Con esta mentira, el front levantaba\napuntando a una API que no podía contestar y el síntoma era \"el front está\narriba pero nada carga\".\n\n## POR QUE NO ES UNA DEFENSA CONTRA CUALQUIER FALLA\n\n`SELECT 1` prueba que hay una conexión y que Postgres responde. **No**\ncomprueba que el esquema esté cargado: una base a la que le falta `tickets`\npasa este chequeo y falla en cada endpoint. Para eso está el healthcheck del\ncontenedor de Postgres, que pregunta por `to_regclass('public.tickets')` y\nno por el socket — porque durante el init la conexión responde antes de que\nlas tablas existan. Son dos preguntas distintas y cada una la contesta su\nhealthcheck: esta dice \"hay base\", el otro dice \"la base tiene el esquema\".\n\n## POR SIGUE SIN PEDIR TOKEN\n\nUn monitor externo no tiene credenciales, y uno que las pide reporta caído un\nservicio que está arriba. Y la respuesta no dice nada del dominio: ni\ntickets, ni montos, ni cuentas. Solo el estado de la conexión.\n\nEl 503 lleva `Connection: close` porque, sin él, nginx y el navegador\npueden cachear el 503 y seguir mostrando \"caído\" después de que la base\nvolvió. El nombre del error de SQLAlchemy tampoco sale en la respuesta: en\nuna URL de Postgres el usuario y la contraseña viajan dentro, y un\nhealthcheck abierto a localhost no es el lugar donde se publican.",
+      "description": "El chequeo de vida, y de qué la app depende para funcionar.\n\n## POR QUE CONSULTA LA BASE Y NO SOLO EL PROCESO\n\nMEDIDO en este repo antes de este cambio: con `expense_pgvector` parado,\neste endpoint respondía **200 `{\"status\": \"healthy\"}`**. El contenedor se\ndeclaraba `healthy` y `docker compose ps` decía que todo estaba en orden\nmientras **ninguna ruta que lea datos funcionaba**: cada una devolvía 500\npor conexión rechazada.\n\nEso es un healthcheck que no sabe nada, y el daño no es solo theoretical:\nes el que decide si `expense-front` puede levantarse\n(`depends_on: service_healthy`). Con esta mentira, el front levantaba\napuntando a una API que no podía contestar y el síntoma era \"el front está\narriba pero nada carga\".\n\n## POR QUE NO ES UNA DEFENSA CONTRA CUALQUIER FALLA\n\n`SELECT 1` prueba que hay una conexión y que Postgres responde. **No**\ncomprueba que el esquema esté cargado: una base a la que le falta `tickets`\npasa este chequeo y falla en cada endpoint. Para eso está el healthcheck del\ncontenedor de Postgres, que pregunta por `to_regclass('public.tickets')` y\nno por el socket — porque durante el init la conexión responde antes de que\nlas tablas existan. Son dos preguntas distintas y cada una la contesta su\nhealthcheck: esta dice \"hay base\", el otro dice \"la base tiene el esquema\".\n\n## POR SIGUE SIN PEDIR TOKEN\n\nUn monitor externo no tiene credenciales, y uno que las pide reporta caído un\nservicio que está arriba. Y la respuesta no dice nada del dominio: ni\ntickets, ni montos, ni cuentas. Solo el estado de la conexión.\n\nEl 503 lleva `Connection: close` porque, sin él, nginx y el navegador\npueden cachear el 503 y seguir mostrando \"caído\" después de que la base\nvolvía. El nombre del error de SQLAlchemy tampoco sale en la respuesta: en\nuna URL de Postgres el usuario y la contraseña viajan dentro, y un\nhealthcheck abierto a localhost no es el lugar donde se publican.",
       "method": "GET",
       "body": {
         "mimeType": "application/json",
@@ -3125,7 +4696,7 @@
       "parameters": [],
       "headers": [],
       "url": "{{ api_root }}/health",
-      "metaSortKey": 84,
+      "metaSortKey": 134,
       "collectionId": "col_api",
       "_type": "request",
       "authentication": {

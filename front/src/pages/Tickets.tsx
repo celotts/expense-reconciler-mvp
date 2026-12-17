@@ -1,9 +1,17 @@
-import { useState, useEffect, useMemo } from 'react';
-import { ticketsApi, type Ticket, type TicketCreate, type TicketExtractionResult } from '../services/api';
-import { companiesApi, type Company } from '../services/api';
-import type { Categoria } from '../types/dashboard';
-import { 
-  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload, CameraCapture 
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  ticketsApi, paymentSourcesApi, paymentAllocationsApi,
+  type Ticket, type TicketCreate, type TicketExtractionResult, type Company,
+  type PaymentSource, type PaymentAllocation, type EstadoPagoTicket,
+} from '../services/api';
+import { AvisoSinEmpresa } from '../contextos/Empresa';
+import { useEmpresa, usePermisos } from '../contextos/EmpresaContexto';
+import { useNavegacion } from '../contextos/NavegacionContexto';
+import { cajaChicaApi, type CajaChica } from '../services/cajaChica';
+import { tiposGastoApi, type TipoGasto } from '../services/tiposGasto';
+import {
+  Button, Input, Modal, Table, Card, Badge, Loading, EmptyState, FileUpload, CameraCapture,
+  Paginacion, POR_PAGINA, Select, alternarOrden, type OrdenTabla,
 } from '../components/ui';
 import {
   validateTicketForm, hasErrors, normalizeTicketForm,
@@ -11,6 +19,7 @@ import {
 } from '../utils/validation';
 import { dinero, fecha } from '../utils/format';
 import { VeredictoTicket } from '../components/VeredictoTicket';
+import { BotonAccion } from '../components/BotonAccion';
 import { ComprobanteAlLado } from '../components/ComprobanteAlLado';
 
 /** Como se filtra esta pantalla.
@@ -22,13 +31,55 @@ import { ComprobanteAlLado } from '../components/ComprobanteAlLado';
  *  PATCH. */
 type Filtro = 'todos' | 'sinClasificar' | 'clasificados';
 
+/** Estado de pago (3D). Lo calcula el servidor al aplicar/revertir una
+ *  asignación y viene en el ticket (`paid_amount`, `payment_status`): la
+ *  pantalla solo lo pinta, no recalcula el cuadre. Un ticket sin esos campos
+ *  (respuesta vieja) se lee como pendiente, sin pagar nada. */
+export const ETIQUETAS_ESTADO_PAGO: Record<EstadoPagoTicket, string> = {
+  pendiente_pago: 'Pendiente',
+  parcialmente_pagado: 'Parcial',
+  pagado: 'Pagado',
+  // El servidor rechaza el sobrepago con 409, así que no debería verse; la
+  // etiqueta existe solo porque el tipo lo contempla y el mapa debe cubrirlo.
+  sobrepagado: 'Sobrepagado',
+};
+
+export function estadoPagoDe(t: Ticket): EstadoPagoTicket {
+  return (t.payment_status as EstadoPagoTicket) || 'pendiente_pago';
+}
+
+export function pagadoDe(t: Ticket): number {
+  return Number(t.paid_amount ?? 0) || 0;
+}
+
 export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
+  // La empresa activa es la misma que usan Escáner y Caja Chica. Un selector
+  // local aqui permitiria ver tickets de una empresa y crear gasto en otra; el
+  // backend rechazaria el cruce con 409, pero la pantalla ya habia mostrado
+  // datos ajenos antes de que llegara el error.
+  const { empresaActiva, empresas } = useEmpresa();
+  const { puede } = usePermisos();
+  const { irA } = useNavegacion();
+  const companies: Array<Pick<Company, 'id' | 'name' | 'tax_id'>> = empresas.map((m) => ({
+    id: m.company_id,
+    name: m.name,
+    tax_id: m.tax_id,
+  }));
+  const selectedCompany = empresaActiva?.company_id ?? '';
+  const [cajasAbiertas, setCajasAbiertas] = useState<CajaChica[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  // El total lo cuenta el servidor con los MISMOS filtros del `select`. Contar
+  // las filas que vinieron en la pagina daria siempre "1 de 1" aunque hubiera
+  // 200 tickets, y no habria forma de llegar al resto.
+  const [totalTickets, setTotalTickets] = useState(0);
+  const [pagina, setPagina] = useState(0);
+  // Las cuentas vienen del catalogo de la BD, buscadas en el servidor. Un
+  // `select` con 500 opciones traia el catalogo entero en cada carga de tickets.
+  const [categorias, setCategorias] = useState<TipoGasto[]>([]);
+  const [buscaCategoria, setBuscaCategoria] = useState('');
+  const [orden, setOrden] = useState<OrdenTabla | undefined>({ campo: 'expense_date', direccion: 'desc' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedCompany, setSelectedCompany] = useState<string>('');
   const [filtro, setFiltro] = useState<Filtro>(filtroInicial ?? 'todos');
   // Que se abre en la pantalla que se acaba de llegar. Se sincroniza con
   // `filtroInicial` para que el clic en la barra gris del tablero abra aqui en
@@ -38,10 +89,16 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     if (filtroInicial) setFiltro(filtroInicial);
   }, [filtroInicial]);
 
+  // Cambiar la columna ordena en el servidor y vuelve a la primera pagina.
+  const cambiarOrden = (campo: string) => {
+    setOrden(alternarOrden(orden, campo));
+    setPagina(0);
+  };
+
   // Seleccion multiple para clasificar en lote.
   const [seleccionados, setSeleccionados] = useState<Set<string>>(new Set());
   const [clasificando, setClasificando] = useState(false);
-  const [categoriaLote, setCategoriaLote] = useState('');
+  const [categoriaLote, setCategoriaLote] = useState('');  // ID del catálogo; '' desclasifica
 
   const [showModal, setShowModal] = useState(false);
   const [editingTicket, setEditingTicket] = useState<Ticket | null>(null);
@@ -56,6 +113,21 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   const [showExtractModal, setShowExtractModal] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Ticket | null>(null);
+
+  // Pago del ticket (3D). El modal carga las fuentes activas de la empresa y
+  // las asignaciones del ticket; aplicar y revertir recalculan el estado en
+  // el servidor y la lista se vuelve a pedir para pintar el nuevo estado.
+  const [pagoTicket, setPagoTicket] = useState<Ticket | null>(null);
+  const [pagoAsignaciones, setPagoAsignaciones] = useState<PaymentAllocation[]>([]);
+  const [pagoFuentes, setPagoFuentes] = useState<PaymentSource[]>([]);
+  const [pagoForm, setPagoForm] = useState({
+    payment_source_id: '', allocated_amount: '', allocation_date: '',
+    notes: '', bank_transaction_id: '',
+  });
+  const [pagoError, setPagoError] = useState<string | null>(null);
+  const [pagoCargando, setPagoCargando] = useState(false);
+  const [revertirId, setRevertirId] = useState<string | null>(null);
+  const [motivoRevertir, setMotivoRevertir] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [formErrors, setFormErrors] = useState<TicketFormErrors>({});
   // El archivo original del que salio la extraccion.
@@ -78,38 +150,69 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   // habia pasado por el gate, ni de si habiaauto-aprobado o no.
   const [ultimoVeredicto, setUltimoVeredicto] = useState<Ticket | null>(null);
 
-  const loadData = async () => {
+  // La carga depende de la empresa y del filtro, y solo de esos dos. Sin
+  // `useCallback`, anadir `loadData` a las dependencias (lo que pide eslint)
+  // haria que cada cambio del formulario volviera a pedir los 500 tickets.
+  // La clave de consulta junta empresa y filtro. Cuando cambia, la pagina vuelve
+  // a cero ANTES de pedir: si se pidiera la pagina 4 con el filtro nuevo y luego
+  // se corrigiera a la 0, la tabla mostraria por un instante datos de una
+  // consulta que ya no es la que el usuario eligio.
+  const claveConsulta = `${selectedCompany}|${filtro}`;
+  const claveAplicada = useRef(claveConsulta);
+
+  const loadData = useCallback(async () => {
+    const cambioDeConsulta = claveAplicada.current !== claveConsulta;
+    const paginaEfectiva = cambioDeConsulta ? 0 : pagina;
+    if (cambioDeConsulta) {
+      claveAplicada.current = claveConsulta;
+      setPagina(0);
+    }
     try {
       setLoading(true);
-      // El filtro se pide al servidor y no se filtra en el navegador. Filtrar en
-      // el cliente significaria traer los 500 tickets para descartar 400, y con
-      // el limite del endpoint (100 por pagina) la cuenta seria falsa: "no hay
-      // sin clasificar" cuando en realidad no salio en la primera pagina.
-      const [empresasData, ticketsData, categoriasData] = await Promise.all([
-        companiesApi.list(),
+      // El filtro se pide al servidor y no se filtra en el navegador. Traer 500
+      // para descartar 400 era ademas una mentira: con un limite bajo, "no hay
+      // sin clasificar" podia significar solo "no habia en la primera pagina".
+      // Ahora el servidor cuenta con los mismos filtros y aqui se piden solo 10.
+      const [ticketsPagina, cajas] = await Promise.all([
         selectedCompany
           ? ticketsApi.list(selectedCompany, {
               sinCategoria: filtro === 'sinClasificar',
               conCategoria: filtro === 'clasificados',
-              limit: 500,
+              skip: paginaEfectiva * POR_PAGINA,
+              limit: POR_PAGINA,
+              orden,
             })
-          : Promise.resolve([] as Ticket[]),
-        ticketsApi.categorias(),
+          : Promise.resolve({ items: [] as Ticket[], total: 0 }),
+        selectedCompany ? cajaChicaApi.list() : Promise.resolve([]),
       ]);
-      setCompanies(empresasData);
-      setTickets(ticketsData);
-      setCategorias(categoriasData);
+      setTickets(ticketsPagina.items);
+      setTotalTickets(ticketsPagina.total);
+      setCajasAbiertas(cajas.filter((caja) => caja.estado !== 'cerrada'));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Error al cargar datos');
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedCompany, filtro, pagina, claveConsulta, orden]);
 
   useEffect(() => {
     loadData();
-  }, [selectedCompany, filtro]);
+  }, [loadData]);
+
+  // El desplegable busca en el servidor, con el mismo limite de 10. Buscar en
+  // el navegador exigiria haber traido antes todas las cuentas.
+  useEffect(() => {
+    let vivo = true;
+    if (!selectedCompany) {
+      setCategorias([]);
+      return;
+    }
+    tiposGastoApi.list(false, { skip: 0, limit: POR_PAGINA }, { buscar: buscaCategoria })
+      .then((r) => { if (vivo) setCategorias(r.items); })
+      .catch(() => { if (vivo) setCategorias([]); });
+    return () => { vivo = false; };
+  }, [selectedCompany, buscaCategoria]);
 
   // Al cambiar de filtro o de empresa, la seleccion se vacia. Sin esto, se
   // seleccionan cinco tickets en "sin clasificar", se cambia a "clasificados" y
@@ -147,12 +250,12 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     // Cadena vacia = desclasificar. Se permite a proposito: corregir una
     // clasificacion equivocada tiene que ser tan facil como poner la correcta,
     // y si no hay salida, la gente deja de clasificar por miedo a equivocarse.
-    const destino = categoriaLote.trim() === '' ? null : categoriaLote.trim();
+    const destino = categoriaLote === '' ? null : categoriaLote;
 
     try {
       setClasificando(true);
       setError(null);
-      const r = await ticketsApi.clasificarLote(ids, destino);
+      const r = await tiposGastoApi.asignarLote(ids, destino);
       // Si el servidor toco menos de los pedidos, se dice. Puede pasar sin que
       // haya un fallo: alguien borro un ticket entre que se abrio la pantalla
       // y se envio el PATCH. Decir "clasificados 200" cuando fueron 198 deja a
@@ -225,7 +328,8 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: '0', 
       expense_date: new Date().toISOString().split('T')[0],
       category: '',
-      raw_text: '' 
+      tipo_gasto_id: null,
+      raw_text: ''
     });
     setEditingTicket(null);
     setFormErrors({});
@@ -249,6 +353,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: ticket.tax_amount,
       expense_date: ticket.expense_date,
       category: ticket.category || '',
+      tipo_gasto_id: ticket.tipo_gasto_id ?? null,
       raw_text: ticket.raw_text || '',
     });
     setEditingTicket(ticket);
@@ -256,6 +361,86 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
   };
 
   const requestDelete = (ticket: Ticket) => setDeleteTarget(ticket);
+
+  // --- Pago del ticket (3D) -------------------------------------------------
+  const cargarPago = async (ticket: Ticket) => {
+    const [fuentes, asignaciones] = await Promise.all([
+      paymentSourcesApi.list(false),
+      paymentAllocationsApi.porTicket(ticket.id),
+    ]);
+    setPagoFuentes(fuentes);
+    setPagoAsignaciones(asignaciones);
+  };
+
+  const abrirPago = async (ticket: Ticket) => {
+    setPagoError(null);
+    setRevertirId(null);
+    setMotivoRevertir('');
+    setPagoForm({
+      payment_source_id: '', allocated_amount: '', allocation_date: ticket.expense_date,
+      notes: '', bank_transaction_id: '',
+    });
+    setPagoTicket(ticket);
+    setPagoCargando(true);
+    try {
+      await cargarPago(ticket);
+    } catch (e) {
+      setPagoError(e instanceof Error ? e.message : 'Error al cargar el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
+
+  const handleAplicarPago = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pagoTicket) return;
+    const monto = Number(pagoForm.allocated_amount);
+    if (!Number.isFinite(monto) || monto <= 0) {
+      setPagoError('Escriba un monto mayor que 0.');
+      return;
+    }
+    try {
+      setPagoCargando(true);
+      setPagoError(null);
+      const resultado = await paymentAllocationsApi.aplicar({
+        ticket_id: pagoTicket.id,
+        payment_source_id: pagoForm.payment_source_id,
+        bank_transaction_id: pagoForm.bank_transaction_id || null,
+        allocated_amount: pagoForm.allocated_amount,
+        currency: 'MXN',
+        allocation_date: pagoForm.allocation_date,
+        notes: pagoForm.notes.trim() || null,
+      });
+      // El servidor devuelve el estado recalculado del ticket: se pinta en
+      // la tabla volviendo a pedir la lista, no confiando en el cálculo local.
+      setPagoForm((f) => ({ ...f, allocated_amount: '', notes: '' }));
+      await cargarPago({ ...pagoTicket, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status });
+      setPagoTicket((t) => t ? { ...t, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status } : t);
+      await loadData();
+    } catch (err) {
+      setPagoError(err instanceof Error ? err.message : 'Error al aplicar el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
+
+  const handleRevertirPago = async (allocationId: string) => {
+    if (!pagoTicket) return;
+    try {
+      setPagoCargando(true);
+      setPagoError(null);
+      const resultado = await paymentAllocationsApi.revertir(allocationId, motivoRevertir.trim() || undefined);
+      setRevertirId(null);
+      setMotivoRevertir('');
+      await cargarPago({ ...pagoTicket, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status });
+      setPagoTicket((t) => t ? { ...t, paid_amount: String(resultado.ticket_paid_amount), payment_status: resultado.ticket_payment_status } : t);
+      await loadData();
+    } catch (err) {
+      setPagoError(err instanceof Error ? err.message : 'Error al revertir el pago');
+    } finally {
+      setPagoCargando(false);
+    }
+  };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
@@ -317,6 +502,19 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
     return warnings;
   };
 
+  /** Traduce la etiqueta que leyó el modelo a una fila del catálogo.
+   *
+   *  Si no hay coincidencia exacta se guarda el texto y el ID queda nulo: inventar
+   *  una cuenta parecida haría que el cierre contara el gasto donde no debe.
+   */
+  const idDeCategoria = (nombre?: string | null): string | null => {
+    const buscado = (nombre ?? '').trim().toLowerCase();
+    if (!buscado) return null;
+    return categorias.find(
+      (c) => c.nombre.trim().toLowerCase() === buscado || c.clave.trim().toLowerCase() === buscado,
+    )?.id ?? null;
+  };
+
   const abrirFormularioConExtraccion = () => {
     if (!extractionResult) return;
     setFormErrors({});
@@ -328,6 +526,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
       tax_amount: extractionResult.tax_amount,
       expense_date: extractionResult.expense_date,
       category: extractionResult.category || '',
+      tipo_gasto_id: idDeCategoria(extractionResult.category),
       raw_text: extractionResult.raw_text,
     });
     setShowExtractModal(false);
@@ -426,19 +625,55 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
         />
       ),
     },
-    { key: 'provider_name', header: 'Proveedor', render: (t: Ticket) => <span className="font-medium">{t.provider_name}</span> },
+    { key: 'provider_name', header: 'Proveedor', ordenable: true, render: (t: Ticket) => (
+      <span>
+        <span className="font-medium">{t.provider_name}</span>
+        {t.advertencia_duplicado_fiscal && (
+          <span className="ml-2 text-xs text-amber-700" role="status" title={t.advertencia_duplicado_fiscal}>
+            huella repetida
+          </span>
+        )}
+      </span>
+    ) },
     { key: 'provider_tax_id', header: 'RFC Proveedor', render: (t: Ticket) => t.provider_tax_id ? <code className="text-sm">{t.provider_tax_id}</code> : <span className="text-gray-400">-</span> },
-    { key: 'total_amount', header: 'Total', render: (t: Ticket) => <span className="font-medium text-green-700">{dinero(t.total_amount)}</span> },
+    { key: 'total_amount', header: 'Total', ordenable: true, render: (t: Ticket) => <span className="font-medium text-green-700">{dinero(t.total_amount)}</span> },
     { key: 'tax_amount', header: 'IVA', render: (t: Ticket) => <span className="text-gray-600">{dinero(t.tax_amount)}</span> },
+    // Pago (3D): el estado y el monto pagado los calcula el servidor; el
+    // pendiente que se muestra es solo `total - pagado` para lectura, nunca
+    // una regla de cuadre: el servidor rechaza el sobrepago con 409.
+    { key: 'payment_status', header: 'Pago', render: (t: Ticket) => {
+      const estado = estadoPagoDe(t);
+      const pagado = pagadoDe(t);
+      const total = Number(t.total_amount || 0);
+      const pendiente = Math.max(total - pagado, 0);
+      return (
+        <span>
+          <Badge variant={estado === 'pagado' ? 'success' : estado === 'parcialmente_pagado' ? 'warning' : 'default'}>
+            {ETIQUETAS_ESTADO_PAGO[estado]}
+          </Badge>
+          <span className="block text-xs text-gray-600">
+            {dinero(pagado)} pagado
+            {estado !== 'pagado' && total > 0 ? ` · ${dinero(pendiente)} pendiente` : ''}
+          </span>
+        </span>
+      );
+    } },
     // `fecha()`, no `new Date(...).toLocaleDateString()`. El segundo pinta el
     // dia ANTERIOR en cualquier zona detras de UTC: un gasto del 1 de octubre
     // sale como 30 de septiembre. MEDIDO el 2026-10-12. Ver `utils/format.ts`.
-    { key: 'expense_date', header: 'Fecha', render: (t: Ticket) => fecha(t.expense_date) },
-    { key: 'category', header: 'Categoría', render: (t: Ticket) => t.category ? <Badge>{t.category}</Badge> : <span className="text-red-500 text-xs uppercase">SIN CLASIFICAR</span> },
+    { key: 'expense_date', header: 'Fecha', ordenable: true, render: (t: Ticket) => fecha(t.expense_date) },
+    { key: 'category', header: 'Categoría', ordenable: true, render: (t: Ticket) => t.category ? <Badge>{t.category}</Badge> : <span className="text-red-500 text-xs uppercase">SIN CLASIFICAR</span> },
     { key: 'actions', header: 'Acciones', render: (t: Ticket) => (
       <div className="flex gap-2">
-        <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</Button>
-        <Button variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); requestDelete(t); }}>Eliminar</Button>
+        {puede('conciliar') && (
+          <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); void abrirPago(t); }}>Pagar</BotonAccion>
+        )}
+        {puede('editar') && (
+          <BotonAccion accion="editar" size="sm" onClick={(e) => { e.stopPropagation(); openEditModal(t); }}>Editar</BotonAccion>
+        )}
+        {puede('borrar') && (
+          <BotonAccion accion="eliminar" size="sm" onClick={(e) => { e.stopPropagation(); requestDelete(t); }}>Eliminar</BotonAccion>
+        )}
       </div>
     )},
   ];
@@ -455,6 +690,26 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
 
   const sinClasificarCount = tickets.filter((t) => !t.category || t.category.trim() === '').length;
 
+  // Si el ticket ya tenia una cuenta que no aparece en la busqueda actual, se
+  // conserva como opcion: dejar el <select> en "Sin clasificar" haria que abrir
+  // y cerrar el formulario desclasificara un gasto sin que nadie lo pidiera.
+  const opcionesCuenta = [...categorias];
+  if (
+    formData.tipo_gasto_id
+    && !opcionesCuenta.some((c) => c.id === formData.tipo_gasto_id)
+  ) {
+    opcionesCuenta.unshift({
+      id: formData.tipo_gasto_id,
+      company_id: formData.company_id,
+      clave: '',
+      nombre: formData.category || 'Cuenta actual',
+      variable: true,
+      activo: true,
+      gastos: 0,
+      productos: 0,
+    });
+  }
+
   return (
     <div className="p-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -462,7 +717,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           <h1 className="text-2xl font-bold text-gray-900">Tickets / Facturas</h1>
           <p className="text-gray-500">Registra y gestiona tus comprobantes fiscales</p>
         </div>
-        <div className="flex gap-2">
+        {puede('crear') && <div className="flex gap-2">
           <Button
             variant="secondary"
             onClick={() => { setExtractionResult(null); setExtractionWarnings([]); setShowCamera(false); setShowExtractModal(true); }}
@@ -473,21 +728,37 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           <Button onClick={openCreateModal} disabled={!selectedCompany}>
             Nuevo Ticket
           </Button>
-        </div>
+        </div>}
       </div>
+
+      <AvisoSinEmpresa mensaje="Elige una empresa activa en la barra lateral. Sin ella esta pantalla no puede mostrar tickets ni crear comprobantes." />
+
+      {cajasAbiertas.length > 0 && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-medium text-gray-900">Cajas chicas abiertas</p>
+              <p className="mt-1 text-sm text-gray-600">
+                {cajasAbiertas.map((caja) => caja.nombre).join(' · ')}
+              </p>
+              <p className="mt-1 text-xs text-gray-500">
+                Un gasto con huella fiscal repetida lleva un aviso en la columna Proveedor; no se bloquea la carga.
+              </p>
+            </div>
+            <Button variant="secondary" onClick={() => irA('cajachica')}>Ver caja chica</Button>
+          </div>
+        </Card>
+      )}
 
       <Card>
         <div className="flex flex-wrap gap-4 items-end">
           <div className="flex-1 min-w-[200px]">
-            <label className="block text-sm font-medium text-gray-700 mb-1">Empresa</label>
-            <select
-              value={selectedCompany}
-              onChange={e => setSelectedCompany(e.target.value)}
-              className="w-full px-3 py-3 sm:py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            >
-              <option value="">Seleccionar empresa...</option>
-              {companies.map(c => <option key={c.id} value={c.id}>{c.name} ({c.tax_id})</option>)}
-            </select>
+            <p className="text-sm font-medium text-gray-700 mb-1">Empresa activa</p>
+            <p className="text-sm text-gray-900" title={empresaActiva?.name}>
+              {empresaActiva
+                ? `${empresaActiva.name} (${empresaActiva.tax_id})`
+                : 'Sin empresa activa'}
+            </p>
           </div>
 
           {/* El filtro de clasificacion. Es lo que hace que la barra gris del
@@ -583,7 +854,7 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
             >
               <option value="">Sin clasificar (quitar categoría)</option>
               {categorias.map(c => (
-                <option key={c.clave} value={c.clave}>{c.etiqueta}</option>
+                <option key={c.id} value={c.id}>{c.nombre}</option>
               ))}
             </select>
             <Button onClick={clasificarSeleccion} disabled={clasificando}>
@@ -635,6 +906,14 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
                 columns={columns}
                 data={tickets}
                 keyField="id"
+                orden={orden}
+                onOrden={cambiarOrden}
+              />
+              <Paginacion
+                pagina={pagina}
+                total={totalTickets}
+                onCambiar={setPagina}
+                etiqueta="tickets"
               />
             </>
           )}
@@ -698,10 +977,18 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           <div className={conPapel ? 'grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] gap-5' : ''}>
           {/* El comprobante, al lado de los campos que se corrigen.
               *
-              * `ComprobanteAlLado` ya acota su propia altura a `70vh` con scroll
-              * interno, asi que una foto de ticket —que es alta— no estira el
-              * modal: el modal tambien tiene `max-h-[90vh] overflow-y-auto`, y
-              * los dos scrolls estan donde toca, en el papel y en el formulario.
+              * `ComprobanteAlLado` acota su propia altura con scroll interno y
+              * amplia la imagen dentro del modal, asi que una foto de ticket
+              * —que es alta— no estira el modal ni abre el original sin
+              * convertir en una pestana. El modal tambien tiene
+              * `max-h-[90vh] overflow-y-auto`, y los dos scrolls estan donde
+              * toca, en el papel y en el formulario.
+              *
+              * Antes habia aqui un boton que abria el original "en grande": en
+              * un HEIC el original es `application/octet-stream` y se
+              * descargaba. El propio componente amplia ahora la vista previa
+              * JPEG sobre el `Blob` que ya trae token, sin pedir el papel dos
+              * veces ni abrir una pestana sin `Authorization`.
               *
               * `lg:sticky lg:self-start` es lo que hace que el papel NO se vaya
               * mientras se hace scroll en los campos: sin esto, corregir el ultimo
@@ -711,14 +998,6 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           {conPapel && editingTicket && (
             <div className="order-2 lg:order-1 lg:sticky lg:top-0 lg:self-start lg:border-r lg:border-gray-200 lg:pr-5">
               <ComprobanteAlLado ticket={editingTicket} />
-              <a
-                href={`/ticket/${editingTicket.id}/documento`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2 inline-block text-xs text-blue-600 underline"
-              >
-                Abrir el comprobante en otra pestaña (para verlo en grande)
-              </a>
             </div>
           )}
           <div className={conPapel ? 'order-1 lg:order-2' : ''}>
@@ -758,11 +1037,38 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
               onChange={e => setFormData({...formData, tax_amount: e.target.value})}
               error={formErrors.tax_amount}
             />
-            <Input
-              label="Categoría" value={formData.category || ''}
-              onChange={e => setFormData({...formData, category: e.target.value})}
-              error={formErrors.category} placeholder="Ej: SUPERMERCADO" maxLength={100}
-            />
+            <div className="flex flex-col gap-1">
+              <label className="text-sm font-medium text-gray-700" htmlFor="ticket-tipo-gasto">
+                Categoría
+              </label>
+              <input
+                id="ticket-busca-categoria"
+                type="search"
+                value={buscaCategoria}
+                onChange={e => setBuscaCategoria(e.target.value)}
+                placeholder="Buscar cuenta en el catálogo"
+                className="px-3 py-2 text-sm border border-gray-300 rounded-lg"
+              />
+              <select
+                id="ticket-tipo-gasto"
+                value={formData.tipo_gasto_id || ''}
+                onChange={e => {
+                  const id = e.target.value || null;
+                  const cuenta = opcionesCuenta.find(c => c.id === id);
+                  setFormData({
+                    ...formData,
+                    tipo_gasto_id: id,
+                    category: cuenta?.nombre ?? '',
+                  });
+                }}
+                className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+              >
+                <option value="">Sin clasificar</option>
+                {opcionesCuenta.map(c => (
+                  <option key={c.id} value={c.id}>{c.nombre}</option>
+                ))}
+              </select>
+            </div>
           </div>
           </div>
           </div>
@@ -865,9 +1171,9 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
                   </div>
                   <div className="flex gap-3 justify-end">
                     <Button variant="ghost" onClick={() => { setExtractionResult(null); setExtractionWarnings([]); }}>Nueva extracción</Button>
-                    <Button variant="edit" onClick={editarAntesDeGuardar}>
+                    <BotonAccion accion="corregir" onClick={editarAntesDeGuardar}>
                       Revisar y corregir
-                    </Button>
+                    </BotonAccion>
                     <Button onClick={aceptarLecturaDeIA} disabled={submitting || !pendingFile}>
                       {submitting ? 'Verificando...' : 'Aceptar y verificar con IA'}
                     </Button>
@@ -877,6 +1183,147 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Pago del ticket (3D). Aplicar y revertir pasan por el servidor, que
+          recalcula `paid_amount` y `payment_status` y rechaza el sobrepago.
+          La lista de asignaciones es la del servidor (`porTicket`), no un
+          cálculo local. */}
+      <Modal
+        isOpen={pagoTicket !== null}
+        onClose={() => { setPagoTicket(null); setPagoError(null); setRevertirId(null); }}
+        title={pagoTicket ? `Pago · ${pagoTicket.provider_name} · ${dinero(pagoTicket.total_amount)}` : 'Pago del ticket'}
+      >
+        {pagoTicket && (
+          <div className="space-y-4">
+            {pagoError && (
+              <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-lg text-sm" role="alert">
+                {pagoError}
+              </div>
+            )}
+            <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+              <p>
+                Estado:{' '}
+                <Badge variant={estadoPagoDe(pagoTicket) === 'pagado' ? 'success' : estadoPagoDe(pagoTicket) === 'parcialmente_pagado' ? 'warning' : 'default'}>
+                  {ETIQUETAS_ESTADO_PAGO[estadoPagoDe(pagoTicket)]}
+                </Badge>
+                {' '}· Pagado: <strong>{dinero(pagadoDe(pagoTicket))}</strong>
+                {' '}· Total: <strong>{dinero(pagoTicket.total_amount)}</strong>
+                {pagoTicket.last_payment_at ? ` · Último pago: ${fecha(pagoTicket.last_payment_at)}` : ''}
+              </p>
+            </div>
+
+            {pagoCargando && pagoAsignaciones.length === 0 ? (
+              <Loading />
+            ) : (
+              <>
+                {pagoAsignaciones.length > 0 && (
+                  <div>
+                    <p className="text-sm font-medium text-gray-700 mb-2">Asignaciones</p>
+                    <div className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                      {pagoAsignaciones.map((a) => (
+                        <div key={a.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                          <div className="min-w-0 text-gray-700">
+                            <span className="font-medium">{dinero(a.allocated_amount)}</span>
+                            {' '}· {fecha(a.allocation_date)}
+                            {a.payment_source_nombre ? ` · ${a.payment_source_nombre}` : ''}
+                            {a.status === 'revertido' ? ' · revertida' : ''}
+                            {a.notes ? <span className="block text-xs text-gray-500">{a.notes}</span> : null}
+                          </div>
+                          {a.status === 'aplicado' && puede('conciliar') && (
+                            revertirId === a.id ? (
+                              <div className="flex shrink-0 items-center gap-2">
+                                <Input
+                                  value={motivoRevertir}
+                                  onChange={e => setMotivoRevertir(e.target.value)}
+                                  placeholder="Motivo (opcional)"
+                                />
+                                <BotonAccion accion="eliminar" size="sm" disabled={pagoCargando} onClick={() => void handleRevertirPago(a.id)}>
+                                  Confirmar
+                                </BotonAccion>
+                                <Button variant="secondary" size="sm" onClick={() => { setRevertirId(null); setMotivoRevertir(''); }}>
+                                  Cancelar
+                                </Button>
+                              </div>
+                            ) : (
+                              <BotonAccion accion="eliminar" size="sm" onClick={() => { setRevertirId(a.id); setMotivoRevertir(''); }}>
+                                Revertir
+                              </BotonAccion>
+                            )
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {puede('conciliar') && estadoPagoDe(pagoTicket) !== 'pagado' && (
+                  <form onSubmit={handleAplicarPago} className="space-y-4">
+                    <p className="text-sm font-medium text-gray-700">Registrar pago</p>
+                    {pagoFuentes.length === 0 ? (
+                      <p className="text-sm text-amber-800">
+                        No hay fuentes de pago activas en esta empresa. Regístrelas en
+                        Banco → Fuentes de pago antes de registrar un pago.
+                      </p>
+                    ) : (
+                      <>
+                        <Select
+                          label="Fuente de pago"
+                          value={pagoForm.payment_source_id}
+                          onChange={e => setPagoForm({ ...pagoForm, payment_source_id: e.target.value })}
+                          options={[
+                            { value: '', label: 'Seleccione una fuente' },
+                            ...pagoFuentes.map((f) => ({ value: f.id, label: `${f.nombre} · ${f.moneda}` })),
+                          ]}
+                          required
+                        />
+                        <div className="grid grid-cols-2 gap-4">
+                          <Input
+                            label="Monto"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={pagoForm.allocated_amount}
+                            onChange={e => setPagoForm({ ...pagoForm, allocated_amount: e.target.value })}
+                            required
+                            placeholder="0.00"
+                          />
+                          <Input
+                            label="Fecha"
+                            type="date"
+                            value={pagoForm.allocation_date}
+                            onChange={e => setPagoForm({ ...pagoForm, allocation_date: e.target.value })}
+                            required
+                          />
+                        </div>
+                        <Input
+                          label="ID del movimiento bancario (opcional)"
+                          value={pagoForm.bank_transaction_id}
+                          onChange={e => setPagoForm({ ...pagoForm, bank_transaction_id: e.target.value })}
+                          placeholder="UUID del movimiento, si el pago cruza con el banco"
+                        />
+                        <Input
+                          label="Notas (opcional)"
+                          value={pagoForm.notes}
+                          onChange={e => setPagoForm({ ...pagoForm, notes: e.target.value })}
+                        />
+                        <div className="flex justify-end gap-3 pt-4 border-t">
+                          <Button variant="secondary" type="button" onClick={() => setPagoTicket(null)}>Cerrar</Button>
+                          <Button type="submit" disabled={pagoCargando || !pagoForm.payment_source_id}>
+                            {pagoCargando ? 'Guardando...' : 'Aplicar pago'}
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </form>
+                )}
+                {estadoPagoDe(pagoTicket) === 'pagado' && (
+                  <p className="text-sm text-gray-600">Este ticket ya está pagado en su totalidad.</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* Modal Confirmar Eliminación */}
@@ -891,9 +1338,9 @@ export function Tickets({ filtroInicial }: { filtroInicial?: Filtro }) {
           <p className="text-sm text-gray-500">Esta acción no se puede deshacer.</p>
           <div className="flex justify-end gap-3 pt-4 border-t">
             <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>Cancelar</Button>
-            <Button variant="danger" onClick={handleDelete} disabled={deleting}>
+            <BotonAccion accion="eliminar" onClick={handleDelete} disabled={deleting}>
               {deleting ? 'Eliminando...' : 'Eliminar'}
-            </Button>
+            </BotonAccion>
           </div>
         </div>
       </Modal>

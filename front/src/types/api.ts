@@ -31,11 +31,61 @@ export interface RespuestaToken {
   user: Usuario;
 }
 
+/** Una fila de `usuarios_empresas` con la cuenta legible al lado. */
+export interface MembresiaUsuario {
+  company_id: string;
+  user_id: string;
+  email: string;
+  nombre: string;
+  rol: 'owner' | 'admin' | 'accountant' | 'operator' | 'viewer';
+  activo: boolean;
+}
+
+export interface MembresiaCreate {
+  user_id: string;
+  rol: MembresiaUsuario['rol'];
+  activo?: boolean;
+}
+
+export interface MembresiaUpdate {
+  rol?: MembresiaUsuario['rol'];
+  activo?: boolean;
+}
+
+export interface UsuarioCreate {
+  email: string;
+  nombre: string;
+  password: string;
+  perfil?: string;
+  grupo?: string;
+}
+
+export interface UsuarioUpdate {
+  nombre?: string;
+  perfil?: string;
+  grupo?: string;
+  is_active?: boolean;
+}
+
+/** Tres estados, no un booleano: `inactivo` (anulada) se reactiva, `eliminado` no. */
+export type EstadoEmpresa = 'activo' | 'inactivo' | 'eliminado';
+
 export interface Company {
   id: string;
   name: string;
   tax_id: string;
   created_at: string;
+  /** Lo decide el servidor; el front no adivina el estado. */
+  estado: EstadoEmpresa;
+  /** Lo calcula el servidor con los mismos cerrojos del endpoint de baja. */
+  puede_eliminarse: boolean;
+  motivo_baja: string | null;
+  bajada_en: string | null;
+  bajada_por: string | null;
+}
+
+export interface DesactivarEmpresaRequest {
+  motivo?: string;
 }
 
 export interface CompanyCreate {
@@ -83,6 +133,9 @@ export interface Ticket {
   ieps_amount: string | null;
   expense_date: string;
   category: string | null;
+  /** La cuenta del catalogo por empresa. `category` es solo su etiqueta copiada;
+   *  clasificar de verdad significa escribir este ID, no texto libre. */
+  tipo_gasto_id: string | null;
   raw_text: string | null;
   /** Las lineas del comprobante, crudas. `null` NO es lo mismo que `[]`: `null`
    *  es "el lector no produjo lineas" (la ruta OCR no las extrae) y `[]` es
@@ -138,6 +191,35 @@ export interface Ticket {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_notes: string | null;
+  pais: string | null;
+  identificacion_fiscal: string | null;
+  folio: string | null;
+  metodo_pago: string | null;
+  /** Los cinco datos fiscales del CFDI. `null` es real: un ticket de foto no
+   *  trae XML y por eso no hay UUID fiscal ni uso de CFDI. `estado_deducibilidad`
+   *  dice que se puede afirmar hoy con el papel que hay, y lo decide el servidor
+   *  (`deducibilidad_mx`), no la pantalla. */
+  uuid_fiscal: string | null;
+  uso_cfdi: string | null;
+  metodo_pago_sat: string | null;
+  forma_pago_sat: string | null;
+  estado_deducibilidad: string | null;
+  link_facturacion: string | null;
+  hash_duplicado: string | null;
+  /** Aviso calculado antes de persistir. No es un veredicto. */
+  advertencia_duplicado_fiscal: string | null;
+  estado_conciliacion: string | null;
+  /** Liquidación del ticket (3B/3C, migración 0033). Los calcula el servidor
+   *  al aplicar/revertir una asignación; la pantalla solo los muestra, nunca
+   *  los recalcula. Opcionales para que una respuesta antigua sin estos campos
+   *  siga tipando: sin ellos el estado se lee como 'pendiente_pago'. */
+  paid_amount?: string | null;
+  payment_status?: EstadoPagoTicket | string | null;
+  last_payment_at?: string | null;
+  periodo_cerrado_override: boolean;
+  periodo_cerrado_motivo: string | null;
+  periodo_cerrado_autorizado_por: string | null;
+  periodo_cerrado_autorizado_at: string | null;
 }
 
 export interface TicketReviewQueue {
@@ -418,6 +500,8 @@ export interface TicketCreate {
   tax_amount?: string;
   expense_date: string;
   category?: string;
+  /** La cuenta elegida del catalogo. El texto `category` se deriva en el server. */
+  tipo_gasto_id?: string | null;
   raw_text?: string;
 }
 
@@ -435,6 +519,7 @@ export interface TicketUpdate {
   tax_amount?: string;
   expense_date?: string;
   category?: string;
+  tipo_gasto_id?: string | null;
   raw_text?: string;
   /** El subtotal entra en la correccion: sin el, `subtotal + IVA == total` no
    *  se puede comprobar despues de corregir el total a mano. */
@@ -448,6 +533,24 @@ export interface TicketUpdate {
   items?: LineaTicketUpdate[];
 }
 
+/** Debe coincidir con app/core/enums.py::TipoMovimientoBancario (3C).
+ *  La lista anterior traía valores que el backend nunca produce
+ *  ('traspaso_entre_cuentas', 'deposito_cliente', 'devolucion',
+ *  'no_identificado') y le faltaba 'abono_operativo': clasificar con uno de
+ *  esos valores era un 422. */
+export type TipoMovimientoBancario =
+  | 'cargo_operativo'
+  | 'abono_operativo'
+  | 'transferencia_interna'
+  | 'pago_tarjeta'
+  | 'fondeo_caja_chica'
+  | 'retiro_caja_chica'
+  | 'comision_bancaria'
+  | 'interes_bancario'
+  | 'impuesto_bancario'
+  | 'ajuste_bancario'
+  | 'pendiente_clasificar';
+
 export interface BankTransaction {
   id: string;
   company_id: string;
@@ -457,6 +560,141 @@ export interface BankTransaction {
   reference: string | null;
   is_reconciled: boolean;
   created_at: string;
+  movement_kind?: TipoMovimientoBancario | string;
+  movement_kind_source?: string;
+  movement_kind_confidence?: string | null;
+  counterparty_bank_transaction_id?: string | null;
+  related_caja_chica_id?: string | null;
+  related_payment_source_id?: string | null;
+  exclude_from_reconciliation?: boolean;
+  classification_notes?: string | null;
+  classified_by?: string | null;
+  classified_at?: string | null;
+  cuenta_id?: string | null;
+  cuenta_masked?: string | null;
+  cuenta_ultimos4?: string | null;
+}
+
+export interface BankTransactionClassificationUpdate {
+  movement_kind: TipoMovimientoBancario;
+  exclude_from_reconciliation?: boolean | null;
+  related_caja_chica_id?: string | null;
+  related_payment_source_id?: string | null;
+  classification_notes?: string | null;
+}
+
+export interface BankTransferLinkRequest {
+  counterparty_transaction_id: string;
+  notes?: string | null;
+}
+
+/** Debe coincidir con app/core/enums.py::TipoFuentePago (3C).
+ *  La lista anterior traía 'tarjeta', que el backend no acepta: las tarjetas
+ *  son 'tarjeta_credito' o 'tarjeta_debito', y crear una fuente 'tarjeta'
+ *  era un 422. */
+export type TipoFuentePago =
+  | 'cuenta_bancaria'
+  | 'caja_chica'
+  | 'tarjeta_credito'
+  | 'tarjeta_debito'
+  | 'efectivo'
+  | 'otro';
+export interface PaymentSource {
+  id: string;
+  company_id: string;
+  tipo: TipoFuentePago;
+  nombre: string;
+  moneda: string;
+  activo: boolean;
+  bank_account_id: string | null;
+  caja_chica_id: string | null;
+  referencia_masked: string | null;
+  cuenta_bancaria_masked?: string | null;
+  cuenta_bancaria_ultimos4?: string | null;
+  caja_chica_nombre?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentSourceCreate {
+  tipo: TipoFuentePago;
+  nombre: string;
+  moneda?: string;
+  bank_account_id?: string | null;
+  caja_chica_id?: string | null;
+  referencia_masked?: string | null;
+}
+
+export interface PaymentSourceUpdate {
+  nombre?: string;
+  moneda?: string;
+  referencia_masked?: string | null;
+  activa?: boolean | null;
+}
+
+export type EstadoPagoTicket = 'pendiente_pago' | 'parcialmente_pagado' | 'pagado' | 'sobrepagado';
+export type EstadoAsignacionPago = 'aplicado' | 'revertido';
+
+export interface PaymentAllocation {
+  id: string;
+  company_id: string;
+  ticket_id: string;
+  payment_source_id: string;
+  payment_source_nombre?: string | null;
+  payment_source_tipo?: string | null;
+  bank_transaction_id?: string | null;
+  bank_transaction_amount?: string | null;
+  bank_transaction_date?: string | null;
+  bank_transaction_referencia?: string | null;
+  bank_transaction_cuenta_masked?: string | null;
+  bank_transaction_cuenta_ultimos4?: string | null;
+  movimiento_caja_id?: string | null;
+  movimiento_caja_tipo?: string | null;
+  allocated_amount: string;
+  currency: string;
+  allocation_date: string;
+  status: EstadoAsignacionPago;
+  notes?: string | null;
+  created_by?: string | null;
+  created_at?: string | null;
+  reverted_by?: string | null;
+  reverted_at?: string | null;
+  idempotency_key?: string | null;
+  source_hash?: string | null;
+}
+
+export interface PaymentAllocationApplyRequest {
+  ticket_id: string;
+  payment_source_id: string;
+  bank_transaction_id?: string | null;
+  movimiento_caja_id?: string | null;
+  allocated_amount: string;
+  currency?: string;
+  allocation_date: string;
+  notes?: string | null;
+  idempotency_key?: string | null;
+}
+
+/** Debe coincidir con app/schemas/payment_allocation.py::PaymentAllocationResult.
+ *  Antes decía `applied_amount` y le faltaban `payment_source_id` y `status`:
+ *  el servidor devuelve `allocated_amount`. */
+export interface PaymentAllocationResult {
+  allocation_id: string;
+  ticket_id: string;
+  payment_source_id: string;
+  status: EstadoAsignacionPago;
+  allocated_amount: string;
+  ticket_paid_amount: string;
+  ticket_payment_status: EstadoPagoTicket;
+  idempotent: boolean;
+}
+
+/** Body de POST /payment-allocations/{id}/revert.
+ *  Debe coincidir con app/schemas/payment_allocation.py::PaymentAllocationRevertIn. */
+export interface PaymentAllocationRevertRequest {
+  allocation_id: string;
+  reason?: string | null;
 }
 
 export interface BankTransactionCreate {
@@ -480,6 +718,121 @@ export interface BankTransactionRow {
   amount: string;
   description: string;
   reference: string | null;
+}
+
+/** Banco del catalogo global. Solo el nombre y los alias son publicos. */
+export interface Banco {
+  id: string;
+  nombre: string;
+  alias: string;
+  activo: boolean;
+  created_at: string;
+}
+
+export interface BancoCreate {
+  nombre: string;
+  alias?: string;
+}
+
+/** Solo se manda lo que cambia: el PATCH usa `exclude_unset` en el servidor. */
+export interface BancoUpdate {
+  nombre?: string;
+  alias?: string;
+  activo?: boolean;
+}
+
+/** Cuenta de la empresa: el servidor NUNCA devuelve numero ni CLABE completos. */
+export interface CuentaBancaria {
+  id: string;
+  company_id: string;
+  banco_id: string;
+  banco_nombre: string | null;
+  alias: string;
+  numero_cuenta_masked: string | null;
+  ultimos4: string;
+  clabe_masked: string | null;
+  activa: boolean;
+  created_at: string;
+}
+
+export interface CuentaCreate {
+  banco_id: string;
+  alias: string;
+  numero_cuenta: string;
+  clabe?: string;
+}
+
+/** `banco_id` no se puede cambiar: mover una cuenta de banco es registrarla. */
+export interface CuentaUpdate {
+  alias?: string;
+  numero_cuenta?: string;
+  clabe?: string;
+  activa?: boolean;
+}
+
+export interface FilaPropuesta {
+  indice: number;
+  transaction_date: string;
+  amount: string;
+  description: string;
+  reference: string | null;
+  saldo: string | null;
+  confianza: string;
+  motivos: string[];
+  requiere_revision: boolean;
+}
+
+export interface CandidatoCuenta {
+  cuenta_id: string;
+  banco_id: string;
+  banco_nombre: string;
+  cuenta_numero_masked: string | null;
+  clabe_masked: string | null;
+  ultimos4: string;
+  coincidencia: string;
+  motivos: string[];
+}
+
+export interface EstadoCuentaPreview {
+  preview_token: string;
+  candidatos: CandidatoCuenta[];
+  cuenta_id: string;
+  banco_id: string;
+  banco_nombre: string;
+  cuenta_numero_masked: string | null;
+  clabe_masked: string | null;
+  ultimos4: string;
+  coincidencia: string;
+  requiere_confirmacion_cuenta: boolean;
+  seleccion_requerida: boolean;
+  banco_detectado: string | null;
+  cuenta_detectada: string | null;
+  documento_sha256: string;
+  fuente: string;
+  filas: FilaPropuesta[];
+}
+
+export interface FilaConfirmada {
+  indice: number;
+  transaction_date: string;
+  amount: string;
+  description: string;
+  reference: string | null;
+}
+
+export interface ConfirmarEstadoCuentaRequest {
+  preview_token: string;
+  cuenta_confirmada: boolean;
+  filas: FilaConfirmada[];
+}
+
+export interface ConfirmarEstadoCuentaResponse {
+  creadas: number;
+  omitidas_duplicadas: number;
+  cuenta_id: string;
+  banco_nombre: string;
+  documento_sha256: string;
+  revisada_por: string;
 }
 
 export interface TicketExtractionResult {
@@ -572,3 +925,160 @@ export interface AccountingMappingCreate {
 // `PeriodStats` con doce campos que la pantalla nueva ya no pide, y dejarlo
 // описaba un API que no existe. Un tipo que describe una respuesta vieja hace
 // que un cambio en el servidor parezca un bug en el cliente.
+
+// ---------------------------------------------------------------------------
+// Caja chica y huella fiscal
+// ---------------------------------------------------------------------------
+//
+// Espejo de `app/schemas/caja_chica.py`. Los importes siguen siendo `string`:
+// vienen de `Decimal`, y el saldo de una caja se decide en centavos. El front
+// NO suma movimientos ni calcula `saldo_bajo_umbral`: los dos los afirma el
+// backend, y dos clientes calculando el umbral por su cuenta podrian defender
+// dos verdades distintas con el mismo saldo.
+
+export type EstadoCaja = 'abierta' | 'en_revision' | 'cerrada';
+export type TipoMovimientoCaja = 'apertura' | 'reposicion' | 'gasto_ticket' | 'ajuste' | 'cierre';
+export type OrigenFondo = 'efectivo' | 'banco';
+
+export interface CajaChicaResponse {
+  id: string;
+  company_id: string;
+  responsable_id: string;
+  nombre: string;
+  monto_inicial: string;
+  saldo_actual: string;
+  umbral_alerta: string;
+  estado: EstadoCaja;
+  opened_at: string;
+  closed_at: string | null;
+  /** Conteo de una persona y diferencia calculada en servidor. `null` no es
+   *  cero: es \"se cerro sin contar\". */
+  efectivo_contado: string | null;
+  diferencia_cierre: string | null;
+  /** `@computed_field` del servidor. No se re calcula aqui. */
+  saldo_bajo_umbral: boolean;
+}
+
+export interface CajaChicaCreate {
+  company_id: string;
+  responsable_id: string;
+  nombre: string;
+  monto_inicial: string;
+  umbral_alerta?: string;
+}
+
+export interface CajaChicaUpdate {
+  nombre?: string;
+  umbral_alerta?: string;
+  responsable_id?: string;
+}
+
+export interface MovimientoCajaCreate {
+  company_id?: string;
+  tipo: TipoMovimientoCaja;
+  monto: string;
+  origen_fondo?: OrigenFondo;
+  banco_nombre?: string;
+  referencia_bancaria?: string;
+  ticket_id?: string;
+  notas?: string;
+  /** Instante ISO. Solo lo exige el backend en un movimiento de `cierre`. */
+  closed_at?: string;
+  /** `ajuste` no tiene signo propio: el signo vive aqui. */
+  resta?: boolean;
+}
+
+export interface MovimientoCajaResponse {
+  id: string;
+  company_id: string;
+  caja_chica_id: string;
+  ticket_id: string | null;
+  tipo: TipoMovimientoCaja;
+  origen_fondo: OrigenFondo | null;
+  banco_nombre: string | null;
+  referencia_bancaria: string | null;
+  monto: string;
+  notas: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CajaChicaConMovimientos extends CajaChicaResponse {
+  movimientos: MovimientoCajaResponse[];
+}
+
+export interface CierreCajaRequest {
+  closed_at?: string;
+  /** El servidor calcula la diferencia; el navegador solo la muestra. */
+  efectivo_contado?: string;
+}
+
+/** Una reposicion desde banco y, si existe, el cargo que la explica. */
+export interface ReposicionCruzada {
+  movimiento_id: string;
+  fecha: string;
+  monto: string;
+  banco_nombre: string | null;
+  referencia_bancaria: string | null;
+  bank_transaction_id: string | null;
+  fecha_banco: string | null;
+  descripcion_banco: string | null;
+  resultado: 'CRUZADA' | 'SIN_CRUCE';
+}
+
+/** Solo lectura: no es la conciliacion de tickets ni marca el banco. */
+export interface ConciliacionCajaResponse {
+  company_id: string;
+  caja_chica_id: string;
+  reposiciones: ReposicionCruzada[];
+  cruzadas: number;
+  sin_cruzar: number;
+  total_cruzado: string;
+  total_sin_cruzar: string;
+  advertencia: string | null;
+}
+
+export interface BuscarDuplicadoRequest {
+  company_id: string;
+  provider_tax_id?: string;
+  folio?: string;
+  expense_date: string;
+  total_amount: string;
+  excluir_ticket_id?: string;
+}
+
+export interface DuplicadoFiscalItem {
+  ticket_id: string;
+  company_id: string;
+  provider_name: string;
+  provider_tax_id: string | null;
+  folio: string | null;
+  expense_date: string;
+  total_amount: string;
+  hash_duplicado: string | null;
+  estado_conciliacion: string | null;
+  source_file: string | null;
+  created_at: string | null;
+}
+
+export interface DuplicadoFiscalResponse {
+  es_duplicado: boolean;
+  hash_duplicado: string | null;
+  candidatos: DuplicadoFiscalItem[];
+  mensaje: string;
+}
+
+export interface GrupoDuplicados {
+  hash_duplicado: string | null;
+  /** El primero es el original; el resto no cuenta dos veces. */
+  tickets: DuplicadoFiscalItem[];
+  monto_total: string;
+}
+
+export interface ResumenDuplicados {
+  company_id: string;
+  grupos: GrupoDuplicados[];
+  /** El backend ya descontó los reenvíos. No se vuelve a sumar aqui. */
+  total_conciliado_sin_duplicados: string;
+  advertencia: string | null;
+}

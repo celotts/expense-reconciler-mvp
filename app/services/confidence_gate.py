@@ -11,6 +11,7 @@ Consistencia aritmetica primero, confianza despues:
 """
 
 import hashlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -155,6 +156,7 @@ def validate_extraction(
     provider_tax_id: str | None = None,
     subtotal: Decimal | None = None,
     ieps_amount: Decimal | None = None,
+    sat_errors: Iterable[str] | None = None,
 ) -> ValidationOutcome:
     """Checks deterministas. Cada uno atrapa un modo de falla concreto y
     barato de detectar.
@@ -247,6 +249,19 @@ def validate_extraction(
         else:
             out.passed.append("date_plausible")
 
+    # --- El escudo del SAT ------------------------------------------------
+    #
+    # Los errores llegan YA CALCULADOS desde `sat_validator`: aqui no se hace
+    # red. Es la misma separacion que con la IA —el lector lee, el gate
+    # decide— y permite probar la regla sin que exista el SAT.
+    #
+    # Entran como `failures`, no como avisos, por lo mismo que la aritmetica:
+    # una confianza alta sobre una factura cancelada es una confianza alta
+    # sobre un documento que no vale. `decide_status` ya impide que cualquier
+    # fallo se auto-apruebe, asi que la defensa no depende de un caso especial.
+    for error in sat_errors or ():
+        out.failures.append(error)
+
     return out
 
 
@@ -312,11 +327,12 @@ def gate_ticket(
     ieps_amount: Decimal | None = None,
     confidence: float | None = None,
     source: ConfidenceSource = ConfidenceSource.LLM,
+    sat_errors: Iterable[str] | None = None,
 ) -> GateDecision:
     """Entrada unica: valida y decide en una sola llamada."""
     validation = validate_extraction(
         provider_name, total_amount, tax_amount, expense_date,
-        provider_tax_id, subtotal, ieps_amount,
+        provider_tax_id, subtotal, ieps_amount, sat_errors,
     )
     return decide_status(confidence, validation, source)
 
@@ -336,7 +352,7 @@ def gate_manual_ticket(
     La confianza se deja en None a proposito. Poner 1.0 seria mentir: la
     confianza mide lectura automatica, y un dedo humano no se mide.
 
-    `subtotal` entra y antes no pasaba, y eso era un agujero: una correccion con
+    ``subtotal`` entra y antes no pasaba, y eso era un agujero: una correccion con
     `subtotal 97.56` y `total 234.00` con `IVA 0.00` llegaba a `APROBADO` sin que
     nadie mirara que la aritmetica no cuadraba. `validate_extraction` ya hacia el
     check `subtotal + IVA == total` — el unico que no depende de nada externo— y
@@ -345,6 +361,11 @@ def gate_manual_ticket(
     Que el dato lo ponga una persona NO lo exime del check. El check no es "el
     sistema lee bien": es "estas tres cifras dicen lo mismo", y eso no depende de
     quien las escribio.
+
+    Lo que NO entra aqui es el escudo del SAT. Un `APROBADO` manual es una
+    persona que responde por el gasto con el papel delante; el escudo existe
+    para que el AUTOMATISMO no responda, no para impedir que una persona lo
+    haga. Los motivos del SAT quedan en la fila y en el reporte.
     """
     validation = validate_extraction(
         provider_name, total_amount, tax_amount, expense_date,

@@ -1,5 +1,6 @@
 
 import logging
+import os
 import secrets
 from pathlib import Path
 
@@ -36,6 +37,38 @@ class Settings(BaseSettings):
 
     SECRET_KEY: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480  # 8 horas, una jornada de trabajo
+
+    # Inactividad: tiempo DESLIZANTE desde la ultima peticion autenticada.
+    # No es un refresh: el `exp` de 8 horas no se mueve nunca. Caducidad
+    # absoluta y inactividad son dos preguntas distintas y las dos se miden
+    # en el servidor; un temporizador del navegador no defiende nada porque
+    # quien tiene el token puede llamar al API sin pasar por la pantalla.
+    #
+    # 30 minutos cubre una tanda de trabajo y cierra la pestana olvidada.
+    # Las operaciones largas (un escaneo de fotos tarda minutos) no se cortan
+    # a mitad: la guardia mira la actividad AL EMPEZAR cada peticion, y el
+    # frente mantiene la sesion viva mientras haya una corrida en marcha.
+    SESSION_IDLE_MINUTES: int = 30
+
+    # IA asistida de SOLO LECTURA: propone explicaciones, nunca escribe ni decide.
+    # Apagada por omision: un modelo que alucina un numero en un ticket es peor
+    # que no tener explicacion, y la funcion nueva no debe cambiar el escaneo.
+    IA_ASISTIDA_HABILITADA: bool = False
+
+    # --- Escudo del SAT (paso 5) -----------------------------------------
+    #
+    # Dos comprobaciones con naturalezas distintas: la lista 69-B es local y
+    # determinista, el estado del CFDI es un servicio de red. Se pueden apagar
+    # juntas, y apagadas no bloquean nada.
+    #
+    # `SAT_CFDI_STATUS_TIMEOUT` es corto a proposito: la validacion corre en el
+    # camino de la captura y no puede convertir un escaneo de 40 archivos en
+    # 40 timeouts de 30 s. Un folio que no responde a tiempo queda
+    # `DESCONOCIDO`, que el gate trata como "no verificado" y no como vigente.
+    SAT_VALIDACION_HABILITADA: bool = True
+    SAT_EFOS_PATH: str = ""
+    SAT_CFDI_STATUS_URL: str = ""
+    SAT_CFDI_STATUS_TIMEOUT: float = 3.0
 
     # AI Settings
     AI_ENABLED: bool = True
@@ -166,6 +199,19 @@ class Settings(BaseSettings):
     # arrastrables como una unidad, y separadas de cualquier otra carpeta de
     # papel que haya en `Documents`.
     TICKETS_INPUT_DIR: str = "/Users/carloslott/Documents/Tickets/Tickets_app"
+
+    # Otras carpetas que el operador puede escribir a mano en la pantalla de
+    # digitalizacion. VACIO = solo `TICKETS_INPUT_DIR`, que es lo que habia antes.
+    # Se separan con `os.pathsep` (`:` en Linux/macOS, `;` en Windows), no con
+    # coma: una carpeta puede tener comas en el nombre.
+    #
+    # No es comodidad: es la frontera de seguridad. Sin esta lista, un campo de
+    # texto que acepa una ruta cualquiera permite leer `/etc` o el `.env` como
+    # si fueran comprobantes. Con ella, el cliente elige DENTRO de lo que el
+    # servidor ya decidio exponer, y `..` no sirve para salirse: se comprueba
+    # despues de `resolve()`, igual que en el escanner de carpeta.
+    # En Docker estas rutas son las del CONTENEDOR: hay que montarlas aparte.
+    TICKETS_SCAN_RUTAS_PERMITIDAS: str = ""
 
     # Se crea si no existe. Un escaner que aborta porque la carpeta todavia no
     # esta es un escaner que nadie ejecuta la primera vez: el primer arranque
@@ -409,6 +455,23 @@ class Settings(BaseSettings):
             logger.info("se creo la carpeta de tickets: %s", ruta)
         elif not ruta.is_dir():
             raise ValueError(f"TICKETS_INPUT_DIR no es una carpeta: {ruta}")
+
+        # Las rutas extra se resuelven aqui, no en cada peticion, por la misma
+        # razon que la principal: un valor relativo debe significar lo mismo
+        # siempre. No se crean solas —son carpetas que el operador ya tiene— y
+        # un archivo aqui es un error de configuracion, no un comprobante.
+        extra: list[str] = []
+        for valor in self.TICKETS_SCAN_RUTAS_PERMITIDAS.split(os.pathsep):
+            if not valor.strip():
+                continue
+            candidata = Path(valor).expanduser().resolve()
+            if candidata.is_file():
+                raise ValueError(
+                    "TICKETS_SCAN_RUTAS_PERMITIDAS contiene un archivo, no una "
+                    f"carpeta: {candidata}"
+                )
+            extra.append(str(candidata))
+        self.TICKETS_SCAN_RUTAS_PERMITIDAS = os.pathsep.join(extra)
 
         return self
 
